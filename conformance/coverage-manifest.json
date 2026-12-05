@@ -6705,6 +6705,189 @@
       "version": "1.0.0"
     },
     {
+      "case_count": 9,
+      "cases": [
+        {
+          "applicability": "protocol_behavior",
+          "description": "Valid hybrid signature over a 0-byte message; public key derived from seeds",
+          "id": "hyb-001",
+          "implementations": {
+            "python": {
+              "reason": "Executed by the declared checked runner",
+              "status": "checked"
+            },
+            "rust": {
+              "reason": "Executed by the declared checked runner",
+              "status": "checked"
+            },
+            "webmcp": {
+              "reason": "Fixture does not exercise the WebMCP package surface",
+              "status": "not_applicable"
+            }
+          }
+        },
+        {
+          "applicability": "protocol_behavior",
+          "description": "Valid hybrid signature over a 34-byte message; public key derived from seeds",
+          "id": "hyb-002",
+          "implementations": {
+            "python": {
+              "reason": "Executed by the declared checked runner",
+              "status": "checked"
+            },
+            "rust": {
+              "reason": "Executed by the declared checked runner",
+              "status": "checked"
+            },
+            "webmcp": {
+              "reason": "Fixture does not exercise the WebMCP package surface",
+              "status": "not_applicable"
+            }
+          }
+        },
+        {
+          "applicability": "protocol_behavior",
+          "description": "Valid hybrid signature over a 1024-byte message; public key derived from seeds",
+          "id": "hyb-003",
+          "implementations": {
+            "python": {
+              "reason": "Executed by the declared checked runner",
+              "status": "checked"
+            },
+            "rust": {
+              "reason": "Executed by the declared checked runner",
+              "status": "checked"
+            },
+            "webmcp": {
+              "reason": "Fixture does not exercise the WebMCP package surface",
+              "status": "not_applicable"
+            }
+          }
+        },
+        {
+          "applicability": "protocol_behavior",
+          "description": "Rejected: ed25519 part tampered",
+          "id": "hyb-neg-001",
+          "implementations": {
+            "python": {
+              "reason": "Executed by the declared checked runner",
+              "status": "checked"
+            },
+            "rust": {
+              "reason": "Executed by the declared checked runner",
+              "status": "checked"
+            },
+            "webmcp": {
+              "reason": "Fixture does not exercise the WebMCP package surface",
+              "status": "not_applicable"
+            }
+          }
+        },
+        {
+          "applicability": "protocol_behavior",
+          "description": "Rejected: mldsa65 part tampered",
+          "id": "hyb-neg-002",
+          "implementations": {
+            "python": {
+              "reason": "Executed by the declared checked runner",
+              "status": "checked"
+            },
+            "rust": {
+              "reason": "Executed by the declared checked runner",
+              "status": "checked"
+            },
+            "webmcp": {
+              "reason": "Fixture does not exercise the WebMCP package surface",
+              "status": "not_applicable"
+            }
+          }
+        },
+        {
+          "applicability": "protocol_behavior",
+          "description": "Rejected: message changed",
+          "id": "hyb-neg-003",
+          "implementations": {
+            "python": {
+              "reason": "Executed by the declared checked runner",
+              "status": "checked"
+            },
+            "rust": {
+              "reason": "Executed by the declared checked runner",
+              "status": "checked"
+            },
+            "webmcp": {
+              "reason": "Fixture does not exercise the WebMCP package surface",
+              "status": "not_applicable"
+            }
+          }
+        },
+        {
+          "applicability": "protocol_behavior",
+          "description": "Rejected: ed25519-only signature against hybrid key",
+          "id": "hyb-neg-004",
+          "implementations": {
+            "python": {
+              "reason": "Executed by the declared checked runner",
+              "status": "checked"
+            },
+            "rust": {
+              "reason": "Executed by the declared checked runner",
+              "status": "checked"
+            },
+            "webmcp": {
+              "reason": "Fixture does not exercise the WebMCP package surface",
+              "status": "not_applicable"
+            }
+          }
+        },
+        {
+          "applicability": "protocol_behavior",
+          "description": "Rejected: truncated signature",
+          "id": "hyb-neg-005",
+          "implementations": {
+            "python": {
+              "reason": "Executed by the declared checked runner",
+              "status": "checked"
+            },
+            "rust": {
+              "reason": "Executed by the declared checked runner",
+              "status": "checked"
+            },
+            "webmcp": {
+              "reason": "Fixture does not exercise the WebMCP package surface",
+              "status": "not_applicable"
+            }
+          }
+        },
+        {
+          "applicability": "protocol_behavior",
+          "description": "Rejected: swapped component order",
+          "id": "hyb-neg-006",
+          "implementations": {
+            "python": {
+              "reason": "Executed by the declared checked runner",
+              "status": "checked"
+            },
+            "rust": {
+              "reason": "Executed by the declared checked runner",
+              "status": "checked"
+            },
+            "webmcp": {
+              "reason": "Fixture does not exercise the WebMCP package surface",
+              "status": "not_applicable"
+            }
+          }
+        }
+      ],
+      "fixture": "conformance/transport/hybrid_signature.json",
+      "fixture_sha256": "1478eb6dde9e8e27a6b2692226a69c10302c875a1576b2128c1d00683955eaa8",
+      "maturity": "conformance-candidate",
+      "normative_source": "VCP-Spec/specs/VCP_PQ_SIGNATURE_SUITE_v3.2_DRAFT.md",
+      "runner": "conformance/runners/transport_parity.py",
+      "suite": "transport/hybrid_signature",
+      "version": "1.0.0"
+    },
+    {
       "case_count": 8,
       "cases": [
         {
@@ -7053,25 +7236,25 @@
     }
   ],
   "summary": {
-    "fixture_count": 30,
+    "fixture_count": 31,
     "implementation_status": {
       "python": {
-        "checked": 338,
+        "checked": 347,
         "not_applicable": 8,
         "unsupported": 6
       },
       "rust": {
-        "checked": 278,
+        "checked": 287,
         "not_applicable": 8,
         "unsupported": 66
       },
       "webmcp": {
         "checked": 74,
-        "not_applicable": 272,
+        "not_applicable": 281,
         "unsupported": 6
       }
     },
-    "vector_count": 352,
+    "vector_count": 361,
     "webmcp_surface_checks": 2
   },
   "webmcp_surface": {

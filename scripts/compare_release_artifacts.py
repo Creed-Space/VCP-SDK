@@ -10,11 +10,16 @@ from pathlib import Path
 
 
 def inventory(root: Path) -> dict[str, str]:
-    return {
+    if not root.is_dir():
+        raise ValueError(f"expected an existing release directory: {root}")
+    files = {
         path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
         for path in sorted(root.rglob("*"))
         if path.is_file()
     }
+    if not files:
+        raise ValueError(f"release directory contains no artifacts: {root}")
+    return files
 
 
 def main() -> int:
@@ -22,8 +27,12 @@ def main() -> int:
     parser.add_argument("first", type=Path)
     parser.add_argument("second", type=Path)
     args = parser.parse_args()
-    first = inventory(args.first)
-    second = inventory(args.second)
+    try:
+        first = inventory(args.first)
+        second = inventory(args.second)
+    except (OSError, ValueError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
     missing = sorted(set(first) - set(second))
     unexpected = sorted(set(second) - set(first))
     changed = sorted(

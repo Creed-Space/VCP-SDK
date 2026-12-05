@@ -5,6 +5,7 @@ Formats verified bundles for LLM injection.
 """
 
 import re
+from html import escape
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
@@ -164,9 +165,9 @@ def _format_xml_tagged(
     )
 
     attrs = [
-        f'version="{manifest.vcp_version}"',
-        f'id="{manifest.bundle.id}"',
-        f'bundle_version="{manifest.bundle.version}"',
+        f'version="{escape(str(manifest.vcp_version), quote=True)}"',
+        f'id="{escape(str(manifest.bundle.id), quote=True)}"',
+        f'bundle_version="{escape(str(manifest.bundle.version), quote=True)}"',
         f'hash="{hash_display}"',
     ]
 
@@ -177,7 +178,7 @@ def _format_xml_tagged(
         attestation = manifest.safety_attestation
         att_type = attestation.attestation_type.value
         attrs.append(f'attestation="{att_type}"')
-        attrs.append(f'auditor="{attestation.auditor}"')
+        attrs.append(f'auditor="{escape(str(attestation.auditor), quote=True)}"')
 
     attrs.append(f'verified="{_verified_timestamp(verified_at)}"')
 

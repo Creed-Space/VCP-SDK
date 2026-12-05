@@ -89,6 +89,29 @@ function makeContext(overrides: Partial<RelationalContext> = {}): RelationalCont
 describe('TorchGenerator', () => {
 	const generator = new TorchGenerator();
 
+	it('filters inactive norms before counting and limiting primes', () => {
+		const inactive = { ...makeNorm('Hidden'), active: false };
+		const active = ['First', 'Second', 'Third', 'Fourth'].map(makeNorm);
+		const torch = generator.generateTorch(
+			's', makeContext({ establishedNorms: [inactive, ...active] }),
+		);
+		expect(torch.qualityDescription).toContain('4 established norms');
+		expect(torch.primes).toEqual(['First', 'Second', 'Third']);
+		const empty = generator.generateTorch('s', makeContext({ establishedNorms: [inactive] }));
+		expect(empty.primes).toEqual([]);
+		expect(empty.qualityDescription).not.toContain('established norms');
+	});
+
+	it('consumer retains a snapshot rather than the caller torch and primes', () => {
+		const torch = { qualityDescription: 'original', primes: ['original'], handedAt: 'now' };
+		const received = new TorchConsumer().receiveTorch(torch);
+		torch.qualityDescription = 'changed';
+		torch.primes[0] = 'changed';
+		expect(received.torch).not.toBe(torch);
+		expect(received.torch?.qualityDescription).toBe('original');
+		expect(received.torch?.primes).toEqual(['original']);
+	});
+
 	it('builds quality description from trust and standing', () => {
 		const ctx = makeContext();
 		const torch = generator.generateTorch('session-1', ctx);

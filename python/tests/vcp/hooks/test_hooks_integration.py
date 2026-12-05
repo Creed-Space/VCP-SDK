@@ -371,24 +371,30 @@ class TestStateTrackerOnTransitionHook:
         assert transition is not None
         assert transition.severity != TransitionSeverity.NONE
 
-    def test_hook_abort_blocks_transition(self, encoder: ContextEncoder) -> None:
+    @pytest.mark.parametrize("max_history", [1, 2])
+    def test_hook_abort_blocks_transition(
+        self, encoder: ContextEncoder, max_history: int
+    ) -> None:
         """If hook returns ABORT, the transition should be rolled back (return None)."""
 
         def abort_hook(inp: HookInput) -> HookResult:
             return HookResult(status=ResultStatus.ABORT, reason="Transition blocked")
 
         executor = _make_executor_with_hook(HookType.ON_TRANSITION, abort_hook)
-        tracker = StateTracker(hook_executor=executor)
+        tracker = StateTracker(max_history=max_history, hook_executor=executor)
 
         ctx1 = encoder.encode(time="morning")
         ctx2 = encoder.encode(time="evening")
-        tracker.record(ctx1)
+        for _ in range(max_history):
+            tracker.record(ctx1)
+        accepted = tracker.history
         result = tracker.record(ctx2)
 
         # Hook aborted -> transition rolled back, return None
         assert result is None
         # History should still only have the first entry
-        assert tracker.history_count == 1
+        assert tracker.history == accepted
+        assert tracker.history_count == max_history
 
     def test_hook_exception_is_fail_closed(self, encoder: ContextEncoder) -> None:
         """If a transition hook raises, the transition must roll back."""
@@ -405,8 +411,9 @@ class TestStateTrackerOnTransitionHook:
         assert tracker.record(ctx2) is None
         assert tracker.history_count == 1
 
+    @pytest.mark.parametrize("max_history", [1, 2])
     def test_executor_level_exception_is_fail_closed(
-        self, encoder: ContextEncoder, monkeypatch: pytest.MonkeyPatch
+        self, encoder: ContextEncoder, monkeypatch: pytest.MonkeyPatch, max_history: int
     ) -> None:
         executor = _make_executor_with_hook(
             HookType.ON_TRANSITION,
@@ -417,13 +424,16 @@ class TestStateTrackerOnTransitionHook:
             raise RuntimeError("executor failed before producing a result")
 
         monkeypatch.setattr(executor, "execute", explode)
-        tracker = StateTracker(hook_executor=executor)
+        tracker = StateTracker(max_history=max_history, hook_executor=executor)
         handler_calls: list[object] = []
         tracker.register_handler(TransitionSeverity.MINOR, handler_calls.append)
-        tracker.record(encoder.encode(time="morning"))
+        for _ in range(max_history):
+            tracker.record(encoder.encode(time="morning"))
+        accepted = tracker.history
 
         assert tracker.record(encoder.encode(time="evening")) is None
-        assert tracker.history_count == 1
+        assert tracker.history == accepted
+        assert tracker.history_count == max_history
         assert handler_calls == []
 
     def test_handlers_still_called_after_hook(self, encoder: ContextEncoder) -> None:

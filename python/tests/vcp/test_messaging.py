@@ -79,6 +79,19 @@ def _errors(message_type: str = "context_share", **overrides: Any) -> list[str]:
     return validate_message(_message(message_type, **overrides))
 
 
+@pytest.mark.parametrize(
+    ("message_type", "field"),
+    [("constraint_propagate", "propagation_mode"), ("escalation", "severity")],
+)
+@pytest.mark.parametrize("invalid", [[], {}])
+def test_unhashable_enum_fields_return_validation_errors(
+    message_type: str, field: str, invalid: Any
+) -> None:
+    payload = _payload(message_type)
+    payload[field] = invalid
+    assert any(field in error for error in _errors(message_type, payload=payload))
+
+
 class TestEnvelope:
     def test_create_generates_valid_uuid7_utc_message_without_aliasing_payload(self) -> None:
         payload = _payload("context_share")
@@ -387,6 +400,13 @@ class TestSerializationAndSigning:
         data = message_to_dict(_message())
         data["future_field"] = True
         with pytest.raises(ValueError, match="unknown fields"):
+            message_from_dict(data)
+
+    @pytest.mark.parametrize("signature", [None, False, 1, [], {}])
+    def test_present_signature_must_be_a_string(self, signature: object) -> None:
+        data = message_to_dict(_message())
+        data["signature"] = signature
+        with pytest.raises(ValueError, match="signature must be a string"):
             message_from_dict(data)
 
     def test_signature_roundtrip_uses_rfc8785_canonical_bytes(

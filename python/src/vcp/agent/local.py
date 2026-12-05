@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timezone
 from typing import Any
@@ -63,6 +64,18 @@ def canonical_digest(value: Any) -> str:
     """Return an RFC 8785 SHA-256 digest for JSON-compatible data."""
 
     return f"sha256:{hashlib.sha256(rfc8785.dumps(value)).hexdigest()}"
+
+
+def _snapshot_json(value: Any) -> Any:
+    """Detach validated JSON data while retaining finite float representations."""
+
+    canonical = rfc8785.dumps(value)
+    # Standard JSON retains 1e20 as a float; decoding canonical JSON alone does not.
+    # Decode to owned built-ins rather than trusting caller-defined copy hooks.
+    snapshot = json.loads(json.dumps(value, allow_nan=False))
+    if rfc8785.dumps(snapshot) != canonical:
+        raise ValueError("JSON data changed while taking its owned snapshot")
+    return snapshot
 
 
 def _timestamp(value: datetime) -> str:
@@ -680,6 +693,8 @@ class LocalReferenceRuntime:
         return result
 
     async def expand(self, ref: str) -> AgentResult[Contract]:
+        """Return a detached projection of an artifact, preserving host ownership."""
+
         artifact = self._artifacts.get(ref)
         dependency = canonical_digest(
             {"ref": ref, "catalog": self._catalog_digest, "schema": self._schema_digest}
@@ -724,7 +739,7 @@ class LocalReferenceRuntime:
                 cursor=None,
             ),
             status=ResultStatus.READY,
-            value=artifact,
+            value=artifact.model_copy(deep=True),
             assurance=self._ready_assurance(
                 AssuranceAxis.SYNTAX,
                 AssuranceAxis.INTEGRITY,

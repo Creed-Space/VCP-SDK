@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from vcp.extensions.relational import (
     AISelfModel,
     DimensionReport,
@@ -16,6 +18,30 @@ from vcp.extensions.torch import (
     TorchLineage,
     TorchSummary,
 )
+
+
+@pytest.mark.parametrize(
+    ("method", "field", "default"),
+    [("receive", "interaction_count", 0), ("receive_protocol", "session_count", 1)],
+)
+def test_consumer_counter_contracts(method: str, field: str, default: int) -> None:
+    consumer = TorchConsumer()
+    receive = getattr(consumer, method)
+    assert receive({}).interaction_count == default
+    for value in (0, 10**100):
+        assert receive({field: value}).interaction_count == value
+    for value in (True, False, 1.0, 1.5, "4", None):
+        with pytest.raises(TypeError, match=field):
+            receive({field: value})
+    with pytest.raises(ValueError, match=field):
+        receive({field: -1})
+
+
+@pytest.mark.parametrize("field", ["interaction_count", "session_count"])
+@pytest.mark.parametrize("invalid", [True, -1, 0.5, "4", None])
+def test_validate_reports_invalid_optional_counters(field: str, invalid: object) -> None:
+    payload = {"session_id": "s", "handed_at": "now", "quality_description": "q", field: invalid}
+    assert any(field in error for error in TorchConsumer().validate(payload))
 
 
 class TestTorchSummary:

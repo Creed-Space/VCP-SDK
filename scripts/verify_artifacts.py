@@ -371,27 +371,22 @@ def main() -> int:
                 )
             )
 
-        packed_smoke = run(["npm", "run", "test:packed"], cwd=ROOT / "webmcp", env=env)
-        packed_smoke["name"] = "webmcp-packed-smoke"
-        checks.append(packed_smoke)
         npm_dist = temp / "npm-dist"
-        npm_dist.mkdir()
-        npm_pack = run(
-            [
-                "npm",
-                "pack",
-                "--ignore-scripts",
-                "--json",
-                "--pack-destination",
-                str(npm_dist),
-            ],
+        packed_smoke = run(
+            ["npm", "run", "test:packed", "--", "--artifact-dir", str(npm_dist)],
             cwd=ROOT / "webmcp",
             env=env,
         )
-        npm_pack["name"] = "webmcp-pack"
-        checks.append(npm_pack)
+        packed_smoke["name"] = "webmcp-packed-smoke"
+        checks.append(packed_smoke)
         tarballs = sorted(npm_dist.glob("*.tgz"))
-        if npm_pack["status"] == "passed" and len(tarballs) == 1:
+        if packed_smoke["status"] == "passed" and (
+            len(tarballs) != 1 or tarballs[0].is_symlink() or not tarballs[0].is_file()
+        ):
+            # Keep the actual subprocess exit code; the export contract failed.
+            packed_smoke["status"] = "failed"
+            packed_smoke["reason"] = "packed smoke must export exactly one regular tested tarball"
+        if packed_smoke["status"] == "passed":
             artifacts.append(
                 exported_artifact(tarballs[0], "npm-tarball", artifact_dir, "npm")
             )

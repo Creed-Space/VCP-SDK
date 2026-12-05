@@ -10,6 +10,16 @@ from vcp.extensions.consensus import (
 )
 
 
+def test_dissent_deduplicates_candidate_pairs_before_rendering() -> None:
+    candidates = ["A and B", "C", "A", "B and C", "Tie between X"]
+    election = SchulzeElection(candidates)
+    paths = [[0 if i == j else 1 for j in range(5)] for i in range(5)]
+    _, dissent = election._determine_ranking(paths)
+    assert len(dissent) == 10
+    assert dissent.count("Tie between A and B and C") == 2
+    assert "Tie between A and B and Tie between X" in dissent
+
+
 class TestBallot:
     """Tests for Ballot dataclass."""
 

@@ -73,8 +73,9 @@ export class TorchGenerator {
     // Build quality description from context
     const qualityParts: string[] = [`Trust: ${relationalCtx.trustLevel}`];
     qualityParts.push(`Standing: ${relationalCtx.standing}`);
-    if (relationalCtx.establishedNorms.length > 0) {
-      qualityParts.push(`${relationalCtx.establishedNorms.length} established norms`);
+    const activeNorms = relationalCtx.establishedNorms.filter(norm => norm.active);
+    if (activeNorms.length > 0) {
+      qualityParts.push(`${activeNorms.length} established norms`);
     }
     const qualityDescription = qualityParts.join('. ');
 
@@ -83,7 +84,7 @@ export class TorchGenerator {
 
     // Build primes from norms
     const primes: string[] = [];
-    for (const norm of relationalCtx.establishedNorms.slice(0, 3)) {
+    for (const norm of activeNorms.slice(0, 3)) {
       primes.push(norm.description.slice(0, 80));
     }
 
@@ -160,7 +161,7 @@ export class TorchConsumer {
       standing: 'advisory' as StandingLevel,
       continuityDepth: sessionCount,
       establishedNorms: [],
-      torch,
+      torch: { ...torch, primes: [...torch.primes] },
     };
   }
 

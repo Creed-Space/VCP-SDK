@@ -28,6 +28,7 @@ FIXTURES = {
         "manifest_canonicalization",
         "signature_verification",
         "bundle_verification",
+        "hybrid_signature",
     )
 }
 
@@ -100,6 +101,31 @@ def python_verify(manifest: dict[str, Any], public_key: bytes, signature: str) -
     except (binascii.Error, InvalidSignature, ValueError):
         return False
     return True
+
+
+def rust_verify_hybrid(message: bytes, public_key: bytes, signature: bytes) -> bool:
+    """Run the Rust CLI hybrid verifier over exact message bytes."""
+    with tempfile.NamedTemporaryFile("wb", suffix=".bin", delete=False) as handle:
+        path = Path(handle.name)
+        handle.write(message)
+    try:
+        result = subprocess.run(
+            [
+                str(RUST_BINARY),
+                "verify-hybrid",
+                str(path),
+                public_key.hex(),
+                base64.b64encode(signature).decode("ascii"),
+            ],
+            cwd=ROOT,
+            text=True,
+            capture_output=True,
+            timeout=15,
+            check=False,
+        )
+        return result.returncode == 0 and result.stdout.strip() == "true"
+    finally:
+        path.unlink(missing_ok=True)
 
 
 def build_rust() -> None:
@@ -314,6 +340,30 @@ def main() -> int:
     )
     if rust_negative.returncode:
         failures.append("sig-err-001: Rust short signing key was not rejected")
+
+    # Ed25519+ML-DSA-65 hybrid suite: shared creed-hybrid-sig-v1 vectors.
+    from vcp import pq
+
+    for vector in load("hybrid_signature"):
+        case_id = vector["id"]
+        public_key = bytes.fromhex(vector["public_key_hex"])
+        message = bytes.fromhex(vector["message_hex"])
+        signature = bytes.fromhex(vector["signature_hex"])
+        expected_valid = vector["expected"]["valid"]
+        py_valid = pq.verify_hybrid(public_key, message, signature)
+        rs_valid = rust_verify_hybrid(message, public_key, signature)
+        derived_ok = True
+        if vector["procedure"] == "derive_and_verify":
+            derived_ok = (
+                pq.hybrid_public_key(
+                    bytes.fromhex(vector["ed25519_seed_hex"]),
+                    bytes.fromhex(vector["mldsa65_seed_hex"]),
+                )
+                == public_key
+            )
+        if py_valid != expected_valid or rs_valid != expected_valid or not derived_ok:
+            failures.append(f"{case_id}: hybrid signature decision mismatch")
+        results.append({"id": case_id, "python": py_valid, "rust": rs_valid})
 
     for vector in load("bundle_verification")[:3]:
         case_id = vector["id"]

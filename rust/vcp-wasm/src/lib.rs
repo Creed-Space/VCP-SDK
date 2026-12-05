@@ -99,9 +99,11 @@ pub fn verify_hash(content: &str, expected_hash: &str) -> Result<bool, JsValue> 
         .map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
-/// Verify a bundle (manifest JSON + content).
+/// Verify only the manifest's declared content hash against the supplied content.
 ///
-/// Returns a JS object with `code` and `message` fields.
+/// Returns a JS object with `code` and `message` fields. Success establishes
+/// content-hash equality, with no manifest signature, issuer trust, temporal
+/// validity, independent safety review, replay eligibility or full-schema guarantee.
 #[wasm_bindgen]
 pub fn verify_bundle(manifest_json: &str, content: &str) -> Result<JsValue, JsValue> {
     let result = transport::verify_bundle(manifest_json, content)

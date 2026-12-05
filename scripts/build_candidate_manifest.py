@@ -10,7 +10,7 @@ import os
 import stat
 import subprocess
 import sys
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -124,6 +124,18 @@ def inventory_repository(
     }
 
 
+def combined_candidate_sha256(inventories: list[dict[str, Any]]) -> str:
+    """Hash the ordered repository identities using the candidate format."""
+
+    combined = hashlib.sha256()
+    for inventory in inventories:
+        combined.update(inventory["repository"].encode("utf-8"))
+        combined.update(b"\0")
+        combined.update(inventory["working_tree_sha256"].encode("ascii"))
+        combined.update(b"\n")
+    return combined.hexdigest()
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--demo", type=Path, required=True)
@@ -157,17 +169,10 @@ def main() -> int:
             inventory_repository(name, repository, args.require_clean)
             for name, repository in repositories.items()
         ]
-        combined = hashlib.sha256()
-        for inventory in inventories:
-            combined.update(inventory["repository"].encode("utf-8"))
-            combined.update(b"\0")
-            combined.update(inventory["working_tree_sha256"].encode("ascii"))
-            combined.update(b"\n")
-
         document = {
             "schema": "vcp-candidate-manifest/1.0.0",
-            "generated_at": datetime.now(UTC).isoformat(),
-            "combined_candidate_sha256": combined.hexdigest(),
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "combined_candidate_sha256": combined_candidate_sha256(inventories),
             "repositories": inventories,
         }
         output.parent.mkdir(parents=True, exist_ok=True)

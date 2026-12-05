@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -18,6 +20,8 @@ _ADDED_SCRIPT_DIR = _SCRIPT_DIR not in sys.path
 if _ADDED_SCRIPT_DIR:
     sys.path.insert(0, _SCRIPT_DIR)
 try:
+    from build_candidate_manifest import combined_candidate_sha256, inventory_repository
+    from check_release_authority import sdk_versions
     from jsonschema_formats import strict_format_checker
 finally:
     if _ADDED_SCRIPT_DIR:
@@ -258,10 +262,101 @@ def validate_candidate_semantics(
                 problems.add(f"{phase} needs deployment.{name}")
 
 
+def validate_candidate_binding(
+    ledger: dict[str, Any],
+    problems: Problems,
+    source_manifest: Path | None,
+    release_manifest: Path | None,
+    version: str | None,
+) -> None:
+    """Bind reviewed frozen identities to actual SDK source and delivery evidence."""
+
+    if source_manifest is None or release_manifest is None or version is None:
+        problems.add("candidate binding requires source manifest, release manifest, and version")
+        return
+    try:
+        if not source_manifest.is_file() or not release_manifest.is_file():
+            raise ValueError("candidate evidence must be regular manifest files")
+        if source_manifest.resolve().is_relative_to(ROOT.resolve()):
+            raise ValueError("coordinated source manifest must remain outside the SDK candidate")
+        candidate = ledger.get("candidate")
+        if not isinstance(candidate, dict):
+            raise ValueError("candidate must be an object for evidence binding")
+        raw = source_manifest.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != candidate.get("source_manifest_sha256"):
+            raise ValueError("coordinated source manifest bytes do not match reviewed SHA-256")
+        source = json.loads(raw)
+        release = load_json(release_manifest)
+        if not isinstance(source, dict) or source.get("schema") != "vcp-candidate-manifest/1.0.0":
+            raise ValueError("invalid coordinated source manifest format")
+        if not isinstance(release, dict) or release.get("schema") != "vcp-sdk-release-manifest/1":
+            raise ValueError("invalid primary SDK release manifest format")
+        inventories = source.get("repositories")
+        reviewed = candidate.get("repositories")
+        names = ["VCP-Demo-Site", "VCP-Spec", "VCP-SDK"]
+        if (
+            not isinstance(inventories, list)
+            or any(not isinstance(item, dict) for item in inventories)
+            or [item.get("repository") for item in inventories] != names
+            or not isinstance(reviewed, list)
+            or any(not isinstance(item, dict) for item in reviewed)
+            or [item.get("name") for item in reviewed] != names
+        ):
+            raise ValueError(
+                "source and ledger must identify the exact canonical three repositories"
+            )
+        for inventory, approved in zip(inventories, reviewed, strict=True):
+            for field, pattern in (("commit", COMMIT_RE), ("working_tree_sha256", SHA256_RE)):
+                value = inventory.get(field)
+                if not isinstance(value, str) or not pattern.fullmatch(value):
+                    raise ValueError(f"invalid source {inventory['repository']} {field}")
+                if value != approved.get(field):
+                    problems.add(
+                        f"source {inventory['repository']} {field} differs from review ledger"
+                    )
+        combined = combined_candidate_sha256(inventories)
+        if (
+            combined != source.get("combined_candidate_sha256")
+            or combined != candidate.get("combined_candidate_sha256")
+        ):
+            problems.add("combined candidate digest does not bind the reviewed source identities")
+
+        # Use the builder's actual inventory, including modes, bytes and deletions.
+        actual_sdk = inventory_repository("VCP-SDK", ROOT, require_clean=True)
+        frozen_sdk = inventories[2]
+        for field in (
+            "commit", "working_tree_sha256", "source_file_count", "source_bytes",
+            "deleted_tracked_paths", "files",
+        ):
+            if actual_sdk.get(field) != frozen_sdk.get(field):
+                problems.add(f"actual SDK {field} differs from the frozen coordinated source")
+        if release.get("source_commit") != actual_sdk["commit"]:
+            problems.add("primary release manifest source_commit differs from actual SDK checkout")
+        if release.get("version") != version:
+            problems.add("primary release manifest version differs from requested SDK version")
+        versions = candidate.get("versions")
+        if not isinstance(versions, dict):
+            raise ValueError("candidate versions must be an object")
+        for ecosystem, actual_version in sdk_versions().items():
+            if versions.get(ecosystem) != version or actual_version != version:
+                problems.add(
+                    f"reviewed and actual {ecosystem} versions must equal requested version"
+                )
+    except (OSError, UnicodeError, ValueError, subprocess.CalledProcessError) as exc:
+        problems.add(f"candidate binding failed: {exc}")
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("ledger", nargs="?", type=Path, default=DEFAULT_LEDGER)
     parser.add_argument("--schema", type=Path, default=DEFAULT_SCHEMA)
+    parser.add_argument("--source-manifest", type=Path)
+    parser.add_argument("--release-manifest", type=Path)
+    parser.add_argument("--version")
+    parser.add_argument(
+        "--require-candidate-binding", action="store_true",
+        help="bind source and delivery identities; review-gate validation remains separate",
+    )
     phase = parser.add_mutually_exclusive_group()
     phase.add_argument(
         "--require-prepublication",
@@ -300,6 +395,9 @@ def main() -> int:
         location = ".".join(str(part) for part in error.absolute_path) or "root"
         problems.add(f"schema {location}: {error.message}")
 
+    if problems.items:
+        return problems.finish()
+
     if isinstance(ledger, dict):
         validate_review_shape(ledger, problems)
         validate_candidate_semantics(
@@ -308,6 +406,10 @@ def main() -> int:
             args.require_prepublication,
             args.require_complete,
         )
+        if args.require_candidate_binding:
+            validate_candidate_binding(
+                ledger, problems, args.source_manifest, args.release_manifest, args.version
+            )
     else:
         problems.add("ledger root must be an object")
     return problems.finish()

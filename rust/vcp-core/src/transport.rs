@@ -376,6 +376,8 @@ impl<'de> Deserialize<'de> for VerificationCode {
 }
 
 /// Verify that the content hash in a bundle matches the actual content.
+/// Success establishes content-hash equality only; the expected hash is
+/// caller-supplied and establishes no issuer identity or authorization.
 pub fn verify_bundle_content(content: &str, expected_hash: &str) -> VerificationResult {
     match compute_content_hash(content) {
         Ok(computed) => {
@@ -395,11 +397,12 @@ pub fn verify_bundle_content(content: &str, expected_hash: &str) -> Verification
     }
 }
 
-/// Verify a bundle manifest JSON against its content.
+/// Verify only the content hash declared by a bundle manifest.
 ///
-/// Checks:
-/// 1. Content hash matches `bundle.content_hash`.
-/// 2. Manifest is well-formed JSON with required fields.
+/// Parses strict JSON, requires `bundle.content_hash` to be a string, and
+/// compares it with the canonical content hash. Success establishes no manifest
+/// signature, issuer trust, temporal validity, independent safety review or
+/// replay eligibility. It performs no complete manifest-schema check.
 ///
 /// # Errors
 ///

@@ -253,7 +253,7 @@ class TorchConsumer:
         Returns:
             New RelationalContext bootstrapped from the torch.
         """
-        interaction_count = torch_payload.get("interaction_count", 0)
+        interaction_count = self._counter(torch_payload, "interaction_count", 0)
         trust = self._trust_from_interactions(interaction_count)
 
         return RelationalContext(
@@ -264,7 +264,7 @@ class TorchConsumer:
 
     def receive_protocol(self, torch_payload: dict[str, Any]) -> RelationalContext:
         """Receive the language-neutral profile using ``session_count``."""
-        session_count = int(torch_payload.get("session_count", 1))
+        session_count = self._counter(torch_payload, "session_count", 1)
         return RelationalContext(
             trust_level=self._trust_from_interactions(session_count),
             standing_level=StandingLevel.ADVISORY,
@@ -272,7 +272,7 @@ class TorchConsumer:
         )
 
     def validate(self, torch_payload: dict[str, Any]) -> list[str]:
-        """Validate a torch payload for required fields.
+        """Validate required fields and any supplied session counters.
 
         Args:
             torch_payload: Torch handoff dict.
@@ -287,7 +287,22 @@ class TorchConsumer:
             errors.append("Missing required field: handed_at")
         if "quality_description" not in torch_payload:
             errors.append("Missing required field: quality_description")
+        for name in ("interaction_count", "session_count"):
+            if name in torch_payload:
+                try:
+                    self._counter(torch_payload, name, 0)
+                except (TypeError, ValueError) as exc:
+                    errors.append(str(exc))
         return errors
+
+    @staticmethod
+    def _counter(payload: dict[str, Any], name: str, default: int) -> int:
+        value = payload.get(name, default)
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise TypeError(f"{name} must be a non-negative integer")
+        if value < 0:
+            raise ValueError(f"{name} must be a non-negative integer")
+        return value
 
     def _trust_from_interactions(self, interaction_count: int) -> TrustLevel:
         """Derive trust level from cumulative interaction count."""

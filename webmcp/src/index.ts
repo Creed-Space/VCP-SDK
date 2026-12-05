@@ -112,3 +112,9 @@ export type {
 	ResourceBudget as AgentResourceBudget,
 	SituationView as AgentSituationView,
 } from './agent.js';
+
+export {
+	encodeContextChecked,
+	decodeContextChecked,
+	contextFromJSONChecked,
+} from './extensions/checked-context.js';

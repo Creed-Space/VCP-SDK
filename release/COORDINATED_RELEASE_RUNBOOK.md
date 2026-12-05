@@ -125,6 +125,22 @@ Any source change invalidates the freeze. Generate a new manifest, invalidate
 all evidence that depended on the old candidate, and restart the affected
 gates.
 
+Publication authority additionally binds that exact external manifest to the
+actual clean SDK inventory (using the builder's unchanged digest algorithm),
+all three SDK distribution versions, and the downloaded primary delivery
+manifest's version and source commit. Standalone ledger shape/review checks
+remain separate from `--require-candidate-binding` evidence checks.
+
+The protected publication workflow deliberately fails closed until the release
+coordinator provides the frozen `candidate-manifest.json` and an approved
+protected-job delivery channel for its exact bytes. No channel is inferred
+from a ledger value or the SDK delivery manifest. Once that channel is reviewed,
+the authority invocation must receive its external path with `--source-manifest`.
+Working if publication remains blocked without that evidence and mismatched
+source bytes, repository identities, SDK inventory, versions or delivery commit
+cannot satisfy the authority gate. This does not establish current Demo/Spec
+deployments or release existing review, ratification or publication holds.
+
 ## 5. Run machine acceptance
 
 Use clean, locked environments. Preserve complete logs and hash each log before

@@ -246,7 +246,9 @@ def _parse_hook_entry(entry: Any, idx: int) -> HookEntryConfig:
     try:
         priority = int(entry.get("priority", 50))
         timeout_ms = int(entry.get("timeout_ms", 5000))
-        enabled = bool(entry.get("enabled", True))
+        enabled = entry.get("enabled", True)
+        if not isinstance(enabled, bool):
+            raise ValueError("enabled must be a boolean")
         description = str(entry.get("description", ""))
         metadata = dict(entry.get("metadata", {}))
     except (TypeError, ValueError) as exc:

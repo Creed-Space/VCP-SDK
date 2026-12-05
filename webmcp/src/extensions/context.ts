@@ -572,7 +572,7 @@ export interface EncoderInput {
 function lookupEmoji(spec: SituationalDimensionSpec, value: string): string | null {
   if (!value) return null;
   // Pass-through: value is already a registered emoji.
-  if (value in spec.values) return value;
+  if (Object.prototype.hasOwnProperty.call(spec.values, value)) return value;
   const lower = value.toLowerCase();
   for (const [emoji, name] of Object.entries(spec.values)) {
     if (name === lower) return emoji;

@@ -114,3 +114,21 @@ def test_multi_injection_rejects_empty_and_silently_ignored_formats() -> None:
             [_bundle()],
             InjectionOptions(format=InjectionFormat.XML_TAGGED),
         )
+
+
+def test_xml_metadata_attributes_are_escaped_without_mutating_signed_inputs() -> None:
+    value = 'A&B"<x>\''
+    escaped = "A&amp;B&quot;&lt;x&gt;&#x27;"
+    content = "<keep>& raw"
+    bundle = _bundle(content=content)
+    bundle.manifest.vcp_version = value
+    bundle.manifest.bundle.id = value
+    bundle.manifest.bundle.version = value
+    bundle.manifest.safety_attestation.auditor = value
+    before = bundle.to_dict()
+    rendered = format_injection(bundle, InjectionOptions(format=InjectionFormat.XML_TAGGED))
+    header, body = rendered.split("\n", 1)
+    for attribute in ("version", "id", "bundle_version", "auditor"):
+        assert f'{attribute}="{escaped}"' in header
+    assert body == content + "\n</vcp-constitution>"
+    assert bundle.to_dict() == before

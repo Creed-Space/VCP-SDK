@@ -134,7 +134,11 @@ class ElectionResult:
 
     @property
     def winner(self) -> str | None:
-        """The top-ranked candidate, or None if no ballots."""
+        """First candidate in the ranking, or None when the ranking is empty.
+
+        A tie still returns its first listed candidate. Consumers requiring a
+        unique winner must inspect the full ranking and apply their tie policy.
+        """
         return self.ranking[0].candidate if self.ranking else None
 
     def to_dict(self) -> dict[str, Any]:
@@ -160,6 +164,11 @@ class SchulzeElection:
 
     Condorcet-consistent, clone-independent. Used by Debian, Wikimedia,
     and Creed Space.
+
+    This class performs mathematical aggregation. Hosts supply authenticated
+    electorate membership, voter admission, duplicate-delivery policy, closing
+    and finalization, and any ratification authority. Repeated voter identifiers
+    are permitted by this aggregation API and do not enforce voter uniqueness.
 
     Example:
         >>> election = SchulzeElection(["A", "B", "C"])
@@ -327,6 +336,7 @@ class SchulzeElection:
         """
         n = len(self._candidates)
         dissent: list[str] = []
+        seen_pairs: set[tuple[str, str]] = set()
 
         wins = [0] * n
         losses = [0] * n
@@ -337,9 +347,11 @@ class SchulzeElection:
                         wins[i] += 1
                         losses[j] += 1
                     elif p[i][j] == p[j][i] and p[i][j] > 0:
-                        dissent.append(
-                            f"Tie between {self._candidates[i]} and {self._candidates[j]}"
-                        )
+                        first, second = self._candidates[i], self._candidates[j]
+                        key = (first, second) if first < second else (second, first)
+                        if key not in seen_pairs:
+                            seen_pairs.add(key)
+                            dissent.append(f"Tie between {first} and {second}")
 
         # Sort by wins descending
         indices = list(range(n))
@@ -362,14 +374,4 @@ class SchulzeElection:
                 )
             )
 
-        # Deduplicate dissent notes
-        seen: set[str] = set()
-        deduped: list[str] = []
-        for note in dissent:
-            parts = note.replace("Tie between ", "").split(" and ")
-            key = " and ".join(sorted(parts))
-            if key not in seen:
-                seen.add(key)
-                deduped.append(note)
-
-        return rankings, deduped
+        return rankings, dissent

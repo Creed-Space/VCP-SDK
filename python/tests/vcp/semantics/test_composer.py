@@ -7,8 +7,64 @@ from vcp.semantics import (
     CompositionConflictError,
     Conflict,
 )
-from vcp.semantics.composer import Constitution
+from vcp.semantics.composer import Constitution, compose_layered
 from vcp.types import CompositionMode
+
+
+@pytest.mark.parametrize(
+    "mode", [CompositionMode.BASE, CompositionMode.EXTEND, CompositionMode.STRICT]
+)
+def test_conflict_names_the_actual_previously_accepted_source(mode):
+    constitutions = [
+        Constitution("base", ["Be clear."]),
+        Constitution("extension", ["Always protect user privacy."]),
+        Constitution("incoming", ["Never protect user privacy."]),
+    ]
+    composer = Composer()
+    if mode is CompositionMode.BASE:
+        conflicts = composer.compose(constitutions, mode).conflicts
+    else:
+        with pytest.raises(CompositionConflictError) as raised:
+            composer.compose(constitutions, mode)
+        conflicts = raised.value.conflicts
+    assert conflicts[0].source_a == "incoming"
+    assert conflicts[0].source_b == "extension"
+
+
+def test_extend_preserves_first_source_of_repeated_accepted_rule():
+    rule = "Always protect user privacy."
+    with pytest.raises(CompositionConflictError) as raised:
+        Composer().compose(
+            [
+                Constitution("first", [rule]),
+                Constitution("repeat", [rule]),
+                Constitution("incoming", ["Never protect user privacy."]),
+            ],
+            CompositionMode.EXTEND,
+        )
+    assert raised.value.conflicts[0].source_b == "first"
+
+
+def test_layered_explicit_empty_availability_is_preserved():
+    bundles = [{"id": "a", "rule": "x", "composition": {"requires": ["a"]}}]
+    assert compose_layered(bundles)["result"] != "MISSING_DEPENDENCY"
+    assert compose_layered(bundles, []) == {"result": "MISSING_DEPENDENCY", "missing": ["a"]}
+
+
+def test_layered_duplicate_ids_have_deterministic_conflict_before_lookup():
+    bundles = [
+        {"id": "b", "composition": {"conflicts_with": ["a"]}},
+        {"id": "a", "composition": {"requires": ["missing"]}},
+        {"id": "b"},
+        {"id": "a"},
+    ]
+    expected = {
+        "result": "CONFLICT",
+        "conflict_type": "duplicate_id",
+        "conflicting_ids": ["a", "b"],
+    }
+    assert compose_layered(bundles) == expected
+    assert compose_layered(list(reversed(bundles))) == expected
 
 
 @pytest.fixture

@@ -105,29 +105,32 @@ def normalize(path: Path, epoch: int) -> None:
     """Atomically replace one sdist with a deterministic gzip and tar stream."""
     records = normalized_members(path, epoch)
     original_mode = stat.S_IMODE(path.stat().st_mode)
-    with tempfile.NamedTemporaryFile(
-        prefix=f".{path.name}.", suffix=".tmp", dir=path.parent, delete=False
-    ) as temporary:
-        temporary_path = Path(temporary.name)
-        with (
-            gzip.GzipFile(
-                filename="",
-                mode="wb",
-                compresslevel=9,
-                fileobj=temporary,
-                mtime=epoch,
-            ) as zipped,
-            tarfile.open(
-                fileobj=zipped, mode="w", format=tarfile.PAX_FORMAT
-            ) as archive,
-        ):
-            for info, data in records:
-                archive.addfile(info, io.BytesIO(data) if info.isfile() else None)
+    temporary_path: Path | None = None
     try:
+        with tempfile.NamedTemporaryFile(
+            prefix=f".{path.name}.", suffix=".tmp", dir=path.parent, delete=False
+        ) as temporary:
+            temporary_path = Path(temporary.name)
+            with (
+                gzip.GzipFile(
+                    filename="",
+                    mode="wb",
+                    compresslevel=9,
+                    fileobj=temporary,
+                    mtime=epoch,
+                ) as zipped,
+                tarfile.open(
+                    fileobj=zipped, mode="w", format=tarfile.PAX_FORMAT
+                ) as archive,
+            ):
+                for info, data in records:
+                    archive.addfile(info, io.BytesIO(data) if info.isfile() else None)
+        assert temporary_path is not None
         temporary_path.chmod(original_mode)
         os.replace(temporary_path, path)
     finally:
-        temporary_path.unlink(missing_ok=True)
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
 
 
 def main() -> int:

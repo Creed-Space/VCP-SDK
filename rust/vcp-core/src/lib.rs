@@ -49,6 +49,7 @@
 
 pub mod agent;
 pub mod composer;
+pub mod checked_context;
 pub mod context;
 pub mod csm1;
 pub mod error;
@@ -56,6 +57,7 @@ pub mod hooks;
 pub mod identity;
 pub mod orchestrator;
 pub mod personal;
+pub mod pq;
 pub mod revocation;
 pub mod situational;
 mod strict_json;
@@ -68,6 +70,7 @@ pub mod negotiation;
 pub mod types;
 
 // Re-export commonly used types at crate root.
+pub use checked_context::{CheckedContext, CheckedPersonalValue};
 pub use context::{ConformanceLevel, FullContext};
 pub use csm1::{Csm1Code, Csm1Token, Persona, Scope};
 pub use error::{VcpError, VcpResult};

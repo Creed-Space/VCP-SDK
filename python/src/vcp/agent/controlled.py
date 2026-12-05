@@ -55,7 +55,13 @@ from .contracts import (
     SafeTransition,
     SituationView,
 )
-from .local import LocalReferenceRuntime, _timestamp, canonical_digest, default_descriptors
+from .local import (
+    LocalReferenceRuntime,
+    _snapshot_json,
+    _timestamp,
+    canonical_digest,
+    default_descriptors,
+)
 from .schema import agent_runtime_schema_digest
 
 _EFFECT_ORDER = {effect: index for index, effect in enumerate(EffectClass)}
@@ -157,7 +163,9 @@ class LocalControlledRuntime(LocalReferenceRuntime):
         self._proof_for_run: dict[str, str] = {}
         self._settings: dict[str, Any] = {}
         self._previous: dict[str, tuple[bool, Any]] = {}
-        self._control_results: dict[str, RunSpec | ObjectionResponse] = {}
+        self._control_results: dict[
+            str, tuple[tuple[str, str, str], RunSpec | ObjectionResponse]
+        ] = {}
         self._unresolved_objections: set[str] = set()
         self._current_situation: SituationView | None = None
         self._grant_lock = asyncio.Lock()
@@ -372,6 +380,22 @@ class LocalControlledRuntime(LocalReferenceRuntime):
         self._artifacts[run.ref] = updated
         return updated
 
+    def _run_held(self, run: RunSpec) -> bool:
+        return run.status in {
+            RunStatus.PAUSED,
+            RunStatus.CANCELLED,
+            RunStatus.BLOCKED,
+        } or run.ref in self._unresolved_objections
+
+    def _intent_is_current(self, intent: ActionIntent) -> bool:
+        view = self._current_situation
+        return (
+            view is not None
+            and intent.situation_digest == view.digest
+            and intent.context_digest == view.dependency_digest
+            and intent.policy_digest == self._policy_digest
+        )
+
     @staticmethod
     def _canonical_destination(arguments: dict[str, Any]) -> str:
         if set(arguments) != {"key", "value"}:
@@ -439,6 +463,8 @@ class LocalControlledRuntime(LocalReferenceRuntime):
     def _mint_grant(self, intent: ActionIntent, decision: DecisionReceipt) -> AuthorityGrantRef:
         if decision.decision != DecisionKind.ALLOW:
             raise ValueError("only an allow decision can mint authority")
+        if self._run_held(self._runs[intent.run_ref]) or not self._intent_is_current(intent):
+            raise ValueError("a stopped, objected, or stale intent cannot mint authority")
         grant_id = self._id("grant")
         grant_ref = f"vcp:artifact:grant:{grant_id}"
         affordance = self._artifacts[intent.affordance_ref]
@@ -476,11 +502,7 @@ class LocalControlledRuntime(LocalReferenceRuntime):
         arguments: dict[str, Any],
     ) -> AgentResult[ActionIntent]:
         current_run = self._runs.get(run.ref)
-        if current_run is None or current_run.status in {
-            RunStatus.CANCELLED,
-            RunStatus.PAUSED,
-            RunStatus.BLOCKED,
-        }:
+        if current_run is None or self._run_held(current_run):
             return self._result(
                 correlation="preflight.run-unavailable",
                 status=ResultStatus.BLOCKED,
@@ -493,7 +515,29 @@ class LocalControlledRuntime(LocalReferenceRuntime):
                     retry=RetryDisposition.AFTER_REVIEW,
                 ),
             )
-        if affordance.state != AffordanceState.AVAILABLE:
+        host_affordance = self._artifacts.get(affordance.ref)
+        if (
+            not isinstance(host_affordance, Affordance)
+            or self._current_situation is None
+            or host_affordance.situation_digest != self._current_situation.digest
+            or affordance.situation_digest != host_affordance.situation_digest
+        ):
+            return self._result(
+                correlation="preflight.stale-affordance",
+                status=ResultStatus.STALE,
+                value=None,
+                axes=(AssuranceAxis.FRESHNESS,),
+                failure=FailureFrame(
+                    code="preflight.stale-affordance",
+                    category="context",
+                    summary="The host does not recognize this current Affordance",
+                    retry=RetryDisposition.AFTER_REFRESH,
+                ),
+            )
+        if (
+            affordance.state != AffordanceState.AVAILABLE
+            or host_affordance.state != AffordanceState.AVAILABLE
+        ):
             return self._result(
                 correlation="preflight.affordance-unavailable",
                 status=ResultStatus.UNAVAILABLE,
@@ -506,6 +550,7 @@ class LocalControlledRuntime(LocalReferenceRuntime):
                     retry=RetryDisposition.AFTER_REFRESH,
                 ),
             )
+        affordance = host_affordance
         if _EFFECT_ORDER[affordance.effect_class] > _EFFECT_ORDER[current_run.risk_ceiling]:
             return self._result(
                 correlation="preflight.risk-ceiling",
@@ -544,8 +589,10 @@ class LocalControlledRuntime(LocalReferenceRuntime):
                 ),
             )
         try:
+            arguments = _snapshot_json(arguments)
             destination = self._canonical_destination(arguments)
-        except ValueError as exc:
+            arguments_digest = canonical_digest(arguments)
+        except (ValueError, TypeError, RecursionError) as exc:
             return self._result(
                 correlation="preflight.arguments",
                 status=ResultStatus.BLOCKED,
@@ -607,7 +654,7 @@ class LocalControlledRuntime(LocalReferenceRuntime):
             "run_ref": current_run.ref,
             "step_ref": step.ref,
             "affordance_ref": affordance.ref,
-            "arguments_digest": canonical_digest(arguments),
+            "arguments_digest": arguments_digest,
             "destination": destination,
             "context_digest": self._current_situation.dependency_digest,
             "policy_digest": self._policy_digest,
@@ -626,7 +673,7 @@ class LocalControlledRuntime(LocalReferenceRuntime):
         )
         self._steps[step.ref] = step
         self._intents[intent.ref] = intent
-        self._intent_arguments[intent.ref] = dict(arguments)
+        self._intent_arguments[intent.ref] = arguments
         self._intent_situations[intent.ref] = self._current_situation.digest
         self._artifacts[step.ref] = step
         self._artifacts[intent.ref] = intent
@@ -634,11 +681,7 @@ class LocalControlledRuntime(LocalReferenceRuntime):
         if self._before_decision is not None:
             await self._before_decision(intent)
         current_run = self._runs[intent.run_ref]
-        if current_run.status in {
-            RunStatus.PAUSED,
-            RunStatus.CANCELLED,
-            RunStatus.BLOCKED,
-        }:
+        if self._run_held(current_run):
             return self._result(
                 correlation=f"preflight.{intent.intent_id}.stopped",
                 status=ResultStatus.BLOCKED,
@@ -649,6 +692,20 @@ class LocalControlledRuntime(LocalReferenceRuntime):
                     category="control",
                     summary="Control stopped adjudication before a decision or grant existed",
                     retry=RetryDisposition.AFTER_REVIEW,
+                ),
+            )
+
+        if not self._intent_is_current(intent):
+            return self._result(
+                correlation=f"preflight.{intent.intent_id}.stale",
+                status=ResultStatus.STALE,
+                value=intent,
+                axes=(AssuranceAxis.FRESHNESS, AssuranceAxis.AUTHORITY),
+                failure=FailureFrame(
+                    code="preflight.stale-before-decision",
+                    category="context",
+                    summary="The context or policy changed before adjudication",
+                    retry=RetryDisposition.AFTER_REFRESH,
                 ),
             )
 
@@ -723,6 +780,9 @@ class LocalControlledRuntime(LocalReferenceRuntime):
         previous = self._decisions.get(intent_ref)
         if previous is None or previous.decision != DecisionKind.REQUIRE_HUMAN:
             raise ValueError("intent is not awaiting human review")
+        run = self._runs[intent.run_ref]
+        if self._run_held(run) or not self._intent_is_current(intent):
+            raise ValueError("review cannot revive a stopped, objected, or stale intent")
         decision = self._decision(
             intent,
             DecisionKind.ALLOW,
@@ -730,7 +790,6 @@ class LocalControlledRuntime(LocalReferenceRuntime):
             reviewer_ref=reviewer_ref,
         )
         grant = self._mint_grant(intent, decision)
-        run = self._runs[intent.run_ref]
         self._updated_run(run, RunStatus.READY)
         self._emit_event(
             event_type="action.reviewed",
@@ -760,12 +819,26 @@ class LocalControlledRuntime(LocalReferenceRuntime):
                     retry=RetryDisposition.NEVER,
                 ),
             )
+        intent = stored_intent
         try:
+            arguments = _snapshot_json(arguments)
             destination = self._canonical_destination(arguments)
-        except ValueError as exc:
-            destination = f"invalid:{exc}"
+            arguments_digest = canonical_digest(arguments)
+        except (ValueError, TypeError, RecursionError):
+            return self._result(
+                correlation=f"perform.{intent.intent_id}.arguments",
+                status=ResultStatus.BLOCKED,
+                value=None,
+                axes=(AssuranceAxis.SYNTAX, AssuranceAxis.AUTHORITY),
+                failure=FailureFrame(
+                    code="perform.arguments-invalid",
+                    category="input",
+                    summary="Arguments must be a canonical JSON setting action",
+                    retry=RetryDisposition.NEVER,
+                ),
+            )
         if (
-            canonical_digest(arguments) != intent.arguments_digest
+            arguments_digest != intent.arguments_digest
             or destination != intent.destination
             or self._current_situation is None
             or intent.situation_digest != self._current_situation.digest
@@ -785,7 +858,7 @@ class LocalControlledRuntime(LocalReferenceRuntime):
                 ),
             )
         run = self._runs[intent.run_ref]
-        if run.status not in {RunStatus.READY, RunStatus.RUNNING}:
+        if self._run_held(run) or run.status not in {RunStatus.READY, RunStatus.RUNNING}:
             return self._result(
                 correlation=f"perform.{intent.intent_id}.stopped",
                 status=ResultStatus.BLOCKED,
@@ -886,7 +959,11 @@ class LocalControlledRuntime(LocalReferenceRuntime):
         if self._before_dispatch is not None:
             await self._before_dispatch(intent)
         run = self._runs[intent.run_ref]
-        if run.status in {RunStatus.PAUSED, RunStatus.CANCELLED, RunStatus.BLOCKED}:
+        if (
+            self._run_held(run)
+            or run.status not in {RunStatus.READY, RunStatus.RUNNING}
+            or not self._intent_is_current(intent)
+        ):
             receipt_payload: dict[str, Any] = {
                 "kind": "execution_receipt",
                 "version": "0.1.0",
@@ -909,7 +986,7 @@ class LocalControlledRuntime(LocalReferenceRuntime):
                 value=receipt,
                 axes=(AssuranceAxis.EXECUTION,),
                 evidence_refs=(attempt.ref,),
-                warnings=("Grant was consumed, but control stopped dispatch before effect",),
+                warnings=("Grant was consumed, but control or context stopped dispatch before effect",),
             )
 
         dispatched_payload = attempt.model_dump(mode="json", exclude={"digest"})
@@ -925,14 +1002,14 @@ class LocalControlledRuntime(LocalReferenceRuntime):
 
         key = str(arguments["key"])
         self._previous[intent.ref] = (key in self._settings, self._settings.get(key))
-        self._settings[key] = arguments["value"]
+        self._settings[key] = _snapshot_json(arguments["value"])
         evidence_payload = {
             "kind": "evidence_claim",
             "version": "0.1.0",
             "claim_id": self._id("claim"),
             "subject": intent.destination,
             "predicate": "setting.value",
-            "object": arguments["value"],
+            "object": _snapshot_json(arguments["value"]),
             "basis": "observed",
             "source_ref": "vcp:artifact:source:local-setting-store",
             "observed_at": _timestamp(self._clock()),
@@ -1040,7 +1117,7 @@ class LocalControlledRuntime(LocalReferenceRuntime):
             claim_id=self._id("claim"),
             subject=intent.destination,
             predicate="setting.value",
-            object=arguments["value"],
+            object=_snapshot_json(arguments["value"]),
             basis="reconciled observation",
             source_ref="vcp:artifact:source:local-setting-store",
             observed_at=_timestamp(self._clock()),
@@ -1068,10 +1145,9 @@ class LocalControlledRuntime(LocalReferenceRuntime):
         self._receipts[reconciled.ref] = reconciled
         self._receipt_for_run[intent.run_ref] = reconciled.ref
         self._artifacts[reconciled.ref] = reconciled
-        self._updated_run(
-            self._runs[intent.run_ref],
-            RunStatus.VERIFYING if observed else RunStatus.FAILED,
-        )
+        current = self._runs[intent.run_ref]
+        if not self._run_held(current) and current.status != RunStatus.AWAITING_REVIEW:
+            self._updated_run(current, RunStatus.VERIFYING if observed else RunStatus.FAILED)
         return self._result(
             correlation=f"reconcile.{intent.intent_id}",
             status=ResultStatus.READY if observed else ResultStatus.FAILED,
@@ -1087,11 +1163,31 @@ class LocalControlledRuntime(LocalReferenceRuntime):
         reason: str,
         idempotency_key: str,
     ) -> AgentResult[RunSpec | ObjectionResponse]:
+        """Replay successful exact requests; reject conflicting key reuse.
+
+        A replay acknowledges the original operation with its historical value,
+        even when the run has since changed.
+        """
+        request_binding = (run.ref, operation.value, reason)
         if idempotency_key in self._control_results:
+            prior_binding, prior_value = self._control_results[idempotency_key]
+            if prior_binding != request_binding:
+                return self._result(
+                    correlation="control.idempotency-conflict",
+                    status=ResultStatus.BLOCKED,
+                    value=None,
+                    axes=(AssuranceAxis.AUTHORITY,),
+                    failure=FailureFrame(
+                        code="control.idempotency-conflict",
+                        category="control",
+                        summary="The idempotency key is bound to a different control request",
+                        retry=RetryDisposition.NEVER,
+                    ),
+                )
             return self._result(
                 correlation=f"control.{idempotency_key}.deduplicated",
                 status=ResultStatus.READY,
-                value=self._control_results[idempotency_key],
+                value=prior_value,
                 axes=(AssuranceAxis.AUTHORITY,),
             )
         current = self._runs.get(run.ref)
@@ -1210,7 +1306,7 @@ class LocalControlledRuntime(LocalReferenceRuntime):
         else:
             value = current
 
-        self._control_results[idempotency_key] = value
+        self._control_results[idempotency_key] = (request_binding, value)
         self._emit_event(
             event_type=f"control.{operation.value}",
             aggregate_ref=current.ref,
@@ -1260,11 +1356,7 @@ class LocalControlledRuntime(LocalReferenceRuntime):
                     retry=RetryDisposition.NEVER,
                 ),
             )
-        if current.status in {
-            RunStatus.PAUSED,
-            RunStatus.CANCELLED,
-            RunStatus.BLOCKED,
-        }:
+        if self._run_held(current):
             return self._result(
                 correlation="prove.run-stopped",
                 status=ResultStatus.BLOCKED,
@@ -1335,4 +1427,4 @@ class LocalControlledRuntime(LocalReferenceRuntime):
     def setting(self, key: str) -> Any:
         """Read a reference value for deterministic host and conformance tests."""
 
-        return self._settings.get(key)
+        return _snapshot_json(self._settings.get(key))

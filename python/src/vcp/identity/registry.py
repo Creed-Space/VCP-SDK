@@ -36,6 +36,8 @@ Query Privacy:
 - Prefix query: Requires authorization for that prefix
 - Pattern query: Scoped to authorized prefixes only
 - Existence proof: Bloom filter, no enumeration possible
+- Unauthorized personal/pseudonymous entries never affect query counts or order.
+- Organizational/community existence remains public through redaction metadata.
 """
 
 from __future__ import annotations
@@ -100,8 +102,8 @@ class QueryResult:
     tokens: list[Token]
     total_count: int  # May be > len(tokens) if paginated
     has_more: bool
-    scope_authorized: bool  # Whether requester had full scope access
-    redacted_count: int = 0  # Tokens hidden due to privacy
+    scope_authorized: bool  # All caller-observable entries were accessible
+    redacted_count: int = 0  # Public-existence entries whose details were denied
 
 
 @dataclass
@@ -174,22 +176,22 @@ class PrefixTree:
         segment: str
         children: dict[str, PrefixTree.Node] = field(default_factory=dict)
         entries: list[RegistryEntry] = field(default_factory=list)
-        privacy_tier: PrivacyTier = PrivacyTier.PUBLIC
+        privacy_tier: PrivacyTier = PrivacyTier.PUBLIC  # Legacy metadata, never an ACL
 
     def __init__(self) -> None:
         self.root = self.Node(segment="")
 
-    def insert(self, entry: RegistryEntry) -> None:
-        """Insert an entry into the tree."""
+    def insert(self, entry: RegistryEntry, *, replace: bool = False) -> None:
+        """Insert an entry, optionally replacing the canonical leaf entries."""
         node = self.root
         for segment in entry.token.segments:
             if segment not in node.children:
                 node.children[segment] = self.Node(segment=segment)
             node = node.children[segment]
-            # Inherit strictest privacy tier
-            if entry.privacy_tier.value > node.privacy_tier.value:
-                node.privacy_tier = entry.privacy_tier
-        node.entries.append(entry)
+        if replace:
+            node.entries[:] = [entry]
+        else:
+            node.entries.append(entry)
 
     def find_exact(self, token: Token) -> RegistryEntry | None:
         """Find exact token match."""
@@ -209,6 +211,8 @@ class PrefixTree:
         prefix_segments: tuple[str, ...],
         auth: AuthorizationContext,
         max_results: int = 100,
+        *,
+        required_suffix: str = "",
     ) -> tuple[list[RegistryEntry], int]:
         """Find all entries under a prefix.
 
@@ -222,65 +226,23 @@ class PrefixTree:
                 return [], 0
             node = node.children[segment]
 
-        # Check authorization
-        prefix_str = ".".join(prefix_segments)
-        if not self._can_enumerate(node, prefix_str, auth):
-            # Count all entries under this prefix as redacted
-            redacted = self._count_entries(node)
-            return [], redacted
+        # Mixed-privacy subtrees require entry-level authorization.
+        return self._collect_entries(node, auth, max_results, required_suffix)
 
-        # Collect entries with redaction tracking
-        return self._collect_entries(node, auth, max_results)
-
-    def _count_entries(self, node: PrefixTree.Node) -> int:
-        """Count all entries under a node (for redaction tracking)."""
-        count = len(node.entries)
-        for child in node.children.values():
-            count += self._count_entries(child)
-        return count
-
-    def _can_enumerate(
-        self,
-        node: PrefixTree.Node,
-        prefix: str,
-        auth: AuthorizationContext,
-    ) -> bool:
-        """Check if requester can enumerate children of this node."""
-        if auth.is_admin:
-            return True
-
-        if node.privacy_tier == PrivacyTier.PUBLIC:
-            return True
-
-        if node.privacy_tier == PrivacyTier.ORGANIZATIONAL:
-            # Check org membership
-            parts = prefix.split(".")
-            if len(parts) >= 2 and parts[0] in ("company", "school", "ngo"):
-                org_name = parts[1]
-                return org_name in auth.org_memberships
-            return False
-
-        if node.privacy_tier == PrivacyTier.COMMUNITY:
-            parts = prefix.split(".")
-            if len(parts) >= 2 and parts[0] in ("religion", "culture", "community"):
-                community_name = parts[1]
-                return community_name in auth.community_memberships
-            return False
-
-        if node.privacy_tier == PrivacyTier.PERSONAL:
-            return prefix in auth.owned_prefixes
-
-        if node.privacy_tier == PrivacyTier.PSEUDONYMOUS:
-            # Pseudonymous requires proof of ownership
-            return prefix in auth.owned_prefixes
-
-        return False
+    @staticmethod
+    def _has_public_existence(entry: RegistryEntry) -> bool:
+        return entry.privacy_tier in {
+            PrivacyTier.PUBLIC,
+            PrivacyTier.ORGANIZATIONAL,
+            PrivacyTier.COMMUNITY,
+        }
 
     def _collect_entries(
         self,
         node: PrefixTree.Node,
         auth: AuthorizationContext,
         max_results: int,
+        required_suffix: str,
     ) -> tuple[list[RegistryEntry], int]:
         """Recursively collect entries from node and children.
 
@@ -290,7 +252,9 @@ class PrefixTree:
         entries: list[RegistryEntry] = []
         redacted_holder = [0]
 
-        self._collect_entries_recursive(node, auth, max_results, entries, redacted_holder)
+        self._collect_entries_recursive(
+            node, auth, max_results, entries, redacted_holder, required_suffix
+        )
         return entries, redacted_holder[0]
 
     def _collect_entries_recursive(
@@ -300,20 +264,28 @@ class PrefixTree:
         max_results: int,
         entries: list[RegistryEntry],
         redacted_holder: list[int],
+        required_suffix: str,
     ) -> None:
         """Recursively collect entries, mutating the lists."""
         for entry in node.entries:
             if len(entries) >= max_results:
                 return
             if self._can_access_entry(entry, auth):
-                entries.append(entry)
-            else:
+                canonical = entry.token.canonical
+                if not required_suffix or (
+                    canonical == required_suffix or canonical.endswith("." + required_suffix)
+                ):
+                    entries.append(entry)
+            elif self._has_public_existence(entry):
                 redacted_holder[0] += 1
 
-        for child in node.children.values():
+        for segment in sorted(node.children):
             if len(entries) >= max_results:
                 return
-            self._collect_entries_recursive(child, auth, max_results, entries, redacted_holder)
+            child = node.children[segment]
+            self._collect_entries_recursive(
+                child, auth, max_results, entries, redacted_holder, required_suffix
+            )
 
     def _can_access_entry(self, entry: RegistryEntry, auth: AuthorizationContext) -> bool:
         """Check if requester can access this entry."""
@@ -429,7 +401,7 @@ class LocalRegistry(Registry):
         owner_id: str | None = None,
         metadata: dict[str, object] | None = None,
     ) -> RegistryEntry:
-        """Register a new token."""
+        """Register a token, replacing any entry with the same canonical path."""
         entry = RegistryEntry(
             token=token,
             privacy_tier=privacy_tier,
@@ -437,9 +409,10 @@ class LocalRegistry(Registry):
             metadata_public=metadata or {},
         )
 
-        # Add to structures
-        self._tree.insert(entry)
-        self._bloom.add(token.canonical)
+        # Keep all indexes on the same canonical last-registration-wins entry.
+        self._tree.insert(entry, replace=True)
+        if token.canonical not in self._entries:
+            self._bloom.add(token.canonical)
         self._entries[token.canonical] = entry
         vcp_registry_size.set(len(self._entries))
 
@@ -449,7 +422,10 @@ class LocalRegistry(Registry):
         return entry
 
     def resolve(self, token: Token) -> RegistryEntry | None:
-        """Resolve exact token (always allowed, reveals nothing about siblings)."""
+        """Resolve the latest canonical-path entry, regardless of version/namespace.
+
+        Always allowed; reveals nothing about siblings.
+        """
         result = self._entries.get(token.canonical)
         # Always increment with the same label so /metrics doesn't reveal
         # whether a token exists (undermines bloom filter anti-enumeration).
@@ -475,8 +451,12 @@ class LocalRegistry(Registry):
         tokens = []
         redacted = 0
 
-        if "**" in pattern:
-            # Multi-segment wildcard
+        parts = pattern.split(".")
+        simple_double_star = parts.count("**") == 1 and all(
+            part == "**" or "*" not in part for part in parts
+        )
+        if simple_double_star:
+            # One ** with literal prefix/suffix can use the existing fast paths.
             if pattern.endswith(".**"):
                 # Prefix query: company.acme.**
                 prefix = pattern[:-3]
@@ -492,9 +472,11 @@ class LocalRegistry(Registry):
                 # Suffix query: **.compliance
                 suffix = pattern[3:]
                 # Must scan all entries (expensive, but privacy-preserving)
-                for canonical, entry in self._entries.items():
+                for canonical in sorted(self._entries):
+                    entry = self._entries[canonical]
                     if not self._tree._can_access_entry(entry, auth):
-                        redacted += 1
+                        if self._tree._has_public_existence(entry):
+                            redacted += 1
                         continue
                     if canonical == suffix or canonical.endswith("." + suffix):
                         tokens.append(entry.token)
@@ -509,23 +491,29 @@ class LocalRegistry(Registry):
 
                 prefix_segments = tuple(prefix.split(".")) if prefix else ()
 
-                entries, prefix_redacted = self._tree.find_prefix(
-                    prefix_segments, auth, max_results * 2
-                )
-                redacted += prefix_redacted
-                for entry in entries:
-                    canonical = entry.token.canonical
-                    if suffix and not (canonical == suffix or canonical.endswith("." + suffix)):
-                        continue
-                    tokens.append(entry.token)
+                # Keep authorization/redaction scoped to the literal prefix subtree.
+                for canonical in sorted(self._entries):
                     if len(tokens) >= max_results:
                         break
+                    entry = self._entries[canonical]
+                    if entry.token.segments[:len(prefix_segments)] != prefix_segments:
+                        continue
+                    if not self._tree._can_access_entry(entry, auth):
+                        if self._tree._has_public_existence(entry):
+                            redacted += 1
+                        continue
+                    if entry.token.matches_pattern(pattern):
+                        tokens.append(entry.token)
+                        if len(tokens) >= max_results:
+                            break
 
         elif "*" in pattern:
-            # Single-segment wildcards
-            for canonical, entry in self._entries.items():
+            # General glob, including repeated ** and mixed * / **.
+            for canonical in sorted(self._entries):
+                entry = self._entries[canonical]
                 if not self._tree._can_access_entry(entry, auth):
-                    redacted += 1
+                    if self._tree._has_public_existence(entry):
+                        redacted += 1
                     continue
                 if entry.token.matches_pattern(pattern):
                     tokens.append(entry.token)
@@ -573,52 +561,31 @@ class LocalRegistry(Registry):
 
             # Entry-level authorization: never leak hidden-tier registrations
             entry = self._entries.get(token.canonical)
-            if entry is not None and not self._tree._can_access_entry(entry, auth):
+            if entry is None or not self._tree._can_access_entry(entry, auth):
                 continue
 
-            # Check authorization - navigate to prefix node
-            if "**" in pattern:
-                prefix = pattern.split("**")[0].rstrip(".")
-            elif "*" in pattern:
-                prefix = pattern.split("*")[0].rstrip(".")
-            else:
-                prefix = pattern
+            try:
+                callback(token, event)
+            except Exception as callback_err:
+                # Don't let callback errors break registry, but log for debugging
+                import logging
 
-            prefix_segments = tuple(prefix.split(".")) if prefix else ()
-
-            # Navigate to the prefix node for authorization check
-            node = self._tree.root
-            for segment in prefix_segments:
-                if segment in node.children:
-                    node = node.children[segment]
-                else:
-                    break
-
-            prefix_str = ".".join(prefix_segments) if prefix_segments else ""
-            if self._tree._can_enumerate(node, prefix_str, auth):
-                try:
-                    callback(token, event)
-                except Exception as callback_err:
-                    # Don't let callback errors break registry, but log for debugging
-                    import logging
-
-                    logging.getLogger(__name__).warning(
-                        "Registry callback error "
-                        f"(token={token}, event={event}): "
-                        f"{type(callback_err).__name__}: "
-                        f"{callback_err}"
-                    )
+                logging.getLogger(__name__).warning(
+                    "Registry callback error "
+                    f"(token={token}, event={event}): "
+                    f"{type(callback_err).__name__}: "
+                    f"{callback_err}"
+                )
 
 
 class PseudonymousRegistry:
     """
-    Registry extension for pseudonymous tokens.
+    Store tokens under salted hash-derived pseudonyms.
 
-    Features:
-    - Hash-based token IDs (unlinkable to real identity)
-    - Encrypted metadata (only owner can decrypt)
-    - Zero-knowledge proofs of ownership
-    - Onion routing for query privacy
+    Callers supply encrypted metadata, which this wrapper stores as hex.
+    Encryption, key management, caller authentication, independently established
+    ownership and anonymous query routing remain external responsibilities.
+    The ownership-named helpers compute and compare shared-secret HMAC tags.
     """
 
     def __init__(self, base_registry: Registry):
@@ -656,8 +623,11 @@ class PseudonymousRegistry:
         pseudonym: str,
         secret: bytes,
     ) -> bytes:
-        """Generate zero-knowledge proof of ownership."""
-        # Simplified: In production, use proper ZK-SNARK/STARK
+        """Compute an HMAC tag for the supplied token, pseudonym and salt.
+
+        This helper does not authenticate the caller or establish registration
+        or ownership. Verification requires the same shared secret.
+        """
         salt = self._pseudonym_salts.get(pseudonym, b"")
         proof = hmac.new(
             secret,
@@ -673,7 +643,7 @@ class PseudonymousRegistry:
         proof: bytes,
         secret: bytes,
     ) -> bool:
-        """Verify a zero-knowledge ownership proof."""
+        """Compare the supplied tag with the HMAC computed using the shared secret."""
         expected = self.prove_ownership(token, pseudonym, secret)
         return hmac.compare_digest(proof, expected)
 

@@ -113,7 +113,10 @@ enum Commands {
     /// Canonicalize a JSON manifest and print the JCS string.
     CanonicalizeManifest { path: String },
 
-    /// Sign a JSON manifest with a deterministic 32-byte seed value.
+    /// Fixture-only manifest signing with a repeated deterministic seed byte.
+    ///
+    /// Only 256 keys are possible. Never use this command for production signing
+    /// or production key custody.
     SignManifest { path: String, seed_byte: u8 },
 
     /// Verify a manifest signature with a hex-encoded 32-byte public key.
@@ -125,6 +128,14 @@ enum Commands {
 
     /// Verify an Ed25519 signature over the exact bytes in a file.
     VerifyEd25519 {
+        path: String,
+        public_key_hex: String,
+        signature: String,
+    },
+
+    /// Verify an Ed25519+ML-DSA-65 hybrid signature over the exact bytes in a
+    /// file, with a hex-encoded 1984-byte hybrid public key. Both halves must verify.
+    VerifyHybrid {
         path: String,
         public_key_hex: String,
         signature: String,
@@ -176,7 +187,10 @@ enum Commands {
         path: String,
     },
 
-    /// Verify a bundle (manifest + content).
+    /// Verify the manifest's content hash against the supplied content.
+    ///
+    /// VALID reports content-hash verification only. It establishes no issuer
+    /// trust, temporal validity, independent safety review or replay eligibility.
     Verify {
         /// Path to the manifest JSON file.
         manifest: String,
@@ -216,6 +230,11 @@ fn main() {
             public_key_hex,
             signature,
         } => cmd_verify_ed25519(&path, &public_key_hex, &signature),
+        Commands::VerifyHybrid {
+            path,
+            public_key_hex,
+            signature,
+        } => cmd_verify_hybrid(&path, &public_key_hex, &signature),
         Commands::ClassifyTemporal { path } => cmd_classify_temporal(&path),
         Commands::ContentPolicy { path } => cmd_content_policy(&path),
         Commands::PersonalDecay {
@@ -507,6 +526,9 @@ fn decode_hex_32(raw: &str) -> Result<[u8; 32], String> {
             raw.len()
         ));
     }
+    if !raw.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("public key contains invalid hex".to_string());
+    }
     let mut bytes = [0u8; 32];
     for (index, output) in bytes.iter_mut().enumerate() {
         *output = u8::from_str_radix(&raw[index * 2..index * 2 + 2], 16)
@@ -546,6 +568,40 @@ fn cmd_verify_ed25519(path: &str, public_key_hex: &str, signature: &str) -> Resu
     }
     let public_key = decode_hex_32(public_key_hex)?;
     let valid = transport::verify_ed25519_signature(&bytes, &public_key, signature)
+        .map_err(|e| e.to_string())?;
+    if !valid {
+        return Err("signature did not verify".to_string());
+    }
+    println!("true");
+    Ok(())
+}
+
+fn cmd_verify_hybrid(path: &str, public_key_hex: &str, signature: &str) -> Result<(), String> {
+    let payload = fs::File::open(path).map_err(|error| format!("cannot read {path}: {error}"))?;
+    let mut payload = payload.take(MAX_SIGNED_PAYLOAD_BYTES.saturating_add(1) as u64);
+    let mut bytes = Vec::new();
+    payload
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("cannot read {path}: {error}"))?;
+    if bytes.len() > MAX_SIGNED_PAYLOAD_BYTES {
+        return Err(format!(
+            "signed payload exceeds {MAX_SIGNED_PAYLOAD_BYTES} bytes"
+        ));
+    }
+    let expected = vcp_core::pq::HYBRID_PUBLIC_KEY_LEN * 2;
+    if public_key_hex.len() != expected
+        || !public_key_hex.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Err(format!(
+            "hybrid public key must be {expected} hex characters"
+        ));
+    }
+    let public_key: Vec<u8> = (0..public_key_hex.len())
+        .step_by(2)
+        .map(|index| u8::from_str_radix(&public_key_hex[index..index + 2], 16))
+        .collect::<Result<_, _>>()
+        .map_err(|_| "hybrid public key contains invalid hex".to_string())?;
+    let valid = vcp_core::pq::verify_hybrid_signature(&bytes, &public_key, signature)
         .map_err(|e| e.to_string())?;
     if !valid {
         return Err("signature did not verify".to_string());
@@ -787,7 +843,16 @@ fn cmd_verify(manifest_path: &str, content_path: &str) -> Result<(), String> {
 mod tests {
     use std::io::Cursor;
 
-    use super::{cmd_personal_decay, cmd_personal_lifecycle, read_utf8_limited};
+    use super::{cmd_personal_decay, cmd_personal_lifecycle, decode_hex_32, read_utf8_limited};
+
+    #[test]
+    fn public_key_hex_rejects_non_ascii_without_slicing_utf8() {
+        let raw = format!("aé{}", "a".repeat(61));
+        assert_eq!(raw.len(), 64);
+        assert!(decode_hex_32(&raw).is_err());
+        assert!(decode_hex_32(&"g".repeat(64)).is_err());
+        assert_eq!(decode_hex_32(&"aF".repeat(32)).unwrap(), [0xaf; 32]);
+    }
 
     #[test]
     fn bounded_reader_accepts_exact_limit_and_rejects_one_byte_over() {

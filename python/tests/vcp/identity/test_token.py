@@ -404,6 +404,28 @@ class TestTokenPatternMatching:
         assert t.matches_pattern("**.compliance") is True
         assert t.matches_pattern("company.**.compliance") is True
 
+    @pytest.mark.parametrize(
+        ("pattern", "expected"),
+        [
+            ("company.**.**.compliance", True),
+            ("**.company.**.legal.**", True),
+            ("company.*.**", True),
+            ("**.*.legal.*", True),
+            ("company.**.legal.**.compliance", True),
+            ("company.**.legal.*.*", False),
+            ("company.**.missing.**", False),
+        ],
+    )
+    def test_repeated_and_mixed_wildcards(self, pattern, expected):
+        t = Token.parse("company.acme.legal.compliance")
+        assert t.matches_pattern(pattern) is expected
+
+    def test_long_double_star_pattern_does_not_recurse(self):
+        t = Token.parse("company.acme.legal.compliance")
+        prefix = ".".join(["**"] * 1500)
+        assert t.matches_pattern(prefix + ".compliance") is True
+        assert t.matches_pattern(prefix + ".missing") is False
+
     def test_four_segment_exact(self):
         """Four segment tokens match four segment patterns."""
         t = Token.parse("company.acme.legal.compliance")

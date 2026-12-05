@@ -580,10 +580,13 @@ pub struct VcpAck {
 
 /// Negotiate a VCP connection.
 ///
-/// Matches requested extensions against server capabilities. An extension is
-/// accepted if the server lists it with a truthy capability value. Version
-/// negotiation is basic: the client's requested version is accepted as-is if
-/// the server supports the extension.
+/// Legacy typed capability-key handshake, separate from the canonical wire profile.
+///
+/// A listed extension receives the server's advertised version string without
+/// checking the client's requested range or canonical dependency signals.
+/// Protocol version labels follow the legacy mapping below.
+/// Use `negotiate_handshake` for canonical lowercase wire negotiation;
+/// `negotiate_versioned` implements a separate exact-version conformance profile.
 pub fn negotiate<S: BuildHasher>(
     hello: &VcpHello,
     server_capabilities: &HashMap<String, String, S>,

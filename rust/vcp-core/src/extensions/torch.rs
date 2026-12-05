@@ -70,7 +70,11 @@ impl TorchGenerator {
         // Build quality description
         let mut quality_parts = vec![format!("Trust: {}", relational_ctx.trust_level)];
         quality_parts.push(format!("Standing: {}", relational_ctx.standing));
-        let norm_count = relational_ctx.established_norms.len();
+        let norm_count = relational_ctx
+            .established_norms
+            .iter()
+            .filter(|n| n.active)
+            .count();
         if norm_count > 0 {
             quality_parts.push(format!("{norm_count} established norms"));
         }
@@ -83,6 +87,7 @@ impl TorchGenerator {
         let primes: Vec<String> = relational_ctx
             .established_norms
             .iter()
+            .filter(|n| n.active)
             .take(3)
             .map(|n| {
                 let desc = &n.description;
@@ -200,6 +205,29 @@ impl TorchConsumer {
 mod tests {
     use super::*;
     use crate::extensions::relational::{DimensionReport, NormOrigin, RelationalNorm};
+
+    #[test]
+    fn torch_filters_inactive_norms_before_counting_and_limiting() {
+        let mut inactive = RelationalNorm::new("inactive", "Hidden", NormOrigin::Human, "2025-01-01");
+        inactive.active = false;
+        let mut norms = vec![inactive.clone()];
+        for index in 1..=4 {
+            norms.push(RelationalNorm::new(
+                format!("n{index}"),
+                format!("Active {index}"),
+                NormOrigin::Human,
+                "2025-01-01",
+            ));
+        }
+        let mut context = RelationalContext { established_norms: norms, ..Default::default() };
+        let torch = TorchGenerator.generate_torch(&context, None, "2025-01-01".to_string());
+        assert!(torch.quality_description.contains("4 established norms"));
+        assert_eq!(torch.primes, vec!["Active 1", "Active 2", "Active 3"]);
+        context.established_norms = vec![inactive];
+        let empty = TorchGenerator.generate_torch(&context, None, "2025-01-01".to_string());
+        assert!(empty.primes.is_empty());
+        assert!(!empty.quality_description.contains("established norms"));
+    }
 
     #[test]
     fn test_torch_generator_basic() {

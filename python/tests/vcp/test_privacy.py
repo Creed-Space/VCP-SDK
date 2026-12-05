@@ -38,6 +38,33 @@ from vcp.privacy import (
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("include_public_value", [False, True])
+@pytest.mark.parametrize("settings", [{}, {"manager": {"share": ["goal"]}}])
+def test_private_classification_overrides_all_public_defaults(
+    include_public_value: bool, settings: dict
+) -> None:
+    ctx = {
+        "public_profile": {"display_name": "Alice"},
+        "private_context": {"goal": "private goal", "private_extension": "private value"},
+        "sharing_settings": settings,
+    }
+    if include_public_value:
+        ctx["public_profile"]["goal"] = "duplicate public value"
+    manifest = _make_manifest(required=["goal"])
+    result = filter_context_for_platform(ctx, manifest, _make_consent(required=["goal"]))
+    assert result.public["display_name"] == "Alice"
+    assert "goal" not in result.public
+    assert "goal" not in result.preferences
+    assert "goal" not in get_stakeholder_visible_fields(ctx, "manager")
+    assert {"goal", "private_extension"}.issubset(
+        get_stakeholder_hidden_fields(ctx, "manager")
+    )
+    preview = get_share_preview(ctx, manifest)
+    assert "goal" not in preview["would_share"]
+    assert "goal" not in preview["requires_consent"]
+    assert "goal" in preview["would_withhold"]
+
+
 def _gentian_context() -> dict:
     """Gentian (guitar learner) from learning path demo — single parent with fatigue."""
     return {

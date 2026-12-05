@@ -25,6 +25,7 @@ from .metrics import (
     vcp_bundle_verifications_total,
     vcp_bundle_verify_duration_seconds,
 )
+from .pq import decode_hybrid_public_key, is_hybrid_algorithm, verify_hybrid
 from .revocation import RevocationChecker, RevocationDecision
 from .trust import TrustConfig
 from .types import AttestationType, VerificationResult
@@ -227,6 +228,8 @@ class Orchestrator:
         verify_signature: Callable[..., bool] | None = None,
         revocation_checker: RevocationChecker | None = None,
         hook_executor: HookExecutor | None = None,
+        *,
+        require_pq: bool = False,
     ):
         """
         Initialize orchestrator.
@@ -242,6 +245,11 @@ class Orchestrator:
             hook_executor: Optional HookExecutor for firing pipeline hooks.
                           When provided, pre_inject hooks fire before returning
                           VALID. Import: ``from vcp.hooks import HookExecutor``.
+            require_pq: Reject Ed25519-only issuer and auditor anchors, so only
+                        ``Ed25519+ML-DSA-65`` hybrid anchors verify. Off by
+                        default, which leaves Ed25519 verification unchanged.
+                        Hybrid anchors never use ``verify_signature``; both
+                        hybrid halves are always checked by the SDK.
         """
         self.trust_config = trust_config
         self.replay_cache = replay_cache or ReplayCache()
@@ -250,6 +258,7 @@ class Orchestrator:
             revocation_checker if revocation_checker is not None else RevocationChecker()
         )
         self._hook_executor = hook_executor
+        self.require_pq = bool(require_pq)
 
     def verify(
         self,
@@ -311,14 +320,25 @@ class Orchestrator:
             or set(declared_signed_fields) != expected_signed_fields
         ):
             return VerificationResult.INVALID_SIGNATURE
-        if manifest.signature.algorithm.lower() != "ed25519":
-            return VerificationResult.INVALID_SIGNATURE
-        if issuer_key.algorithm.lower() != "ed25519":
-            return VerificationResult.INVALID_SIGNATURE
+        # The trust anchor's algorithm selects the verifier and the manifest
+        # must declare the same suite: a hybrid anchor accepts only hybrid
+        # signatures and an Ed25519 anchor only Ed25519 signatures.
+        issuer_hybrid = is_hybrid_algorithm(issuer_key.algorithm)
+        if issuer_hybrid:
+            if not is_hybrid_algorithm(manifest.signature.algorithm):
+                return VerificationResult.INVALID_SIGNATURE
+        else:
+            if self.require_pq:
+                return VerificationResult.INVALID_SIGNATURE
+            if manifest.signature.algorithm.lower() != "ed25519":
+                return VerificationResult.INVALID_SIGNATURE
+            if issuer_key.algorithm.lower() != "ed25519":
+                return VerificationResult.INVALID_SIGNATURE
+        decode_key = decode_hybrid_public_key if issuer_hybrid else _decode_ed25519_public_key
         try:
             sig_bytes = _decode_signature(manifest.signature.value)
-            key_bytes = _decode_ed25519_public_key(issuer_key.public_key)
-            claimed_key_bytes = _decode_ed25519_public_key(manifest.issuer.public_key)
+            key_bytes = decode_key(issuer_key.public_key)
+            claimed_key_bytes = decode_key(manifest.issuer.public_key)
         except (binascii.Error, ValueError):
             return VerificationResult.INVALID_SIGNATURE
         # The manifest carries an issuer key as well as a key id.  Binding both
@@ -328,8 +348,9 @@ class Orchestrator:
         if claimed_key_bytes != key_bytes:
             return VerificationResult.UNTRUSTED_ISSUER
         canonical = canonicalize_manifest(manifest_dict)
+        issuer_verifier = verify_hybrid if issuer_hybrid else self._verify_signature
         try:
-            issuer_signature_valid = self._verify_signature(
+            issuer_signature_valid = issuer_verifier(
                 key_bytes,
                 canonical,
                 sig_bytes,
@@ -349,19 +370,25 @@ class Orchestrator:
             return VerificationResult.UNTRUSTED_AUDITOR
 
         # 6. Safety attestation signature verification
-        if auditor_key.algorithm.lower() != "ed25519":
+        auditor_hybrid = is_hybrid_algorithm(auditor_key.algorithm)
+        if not auditor_hybrid and (self.require_pq or auditor_key.algorithm.lower() != "ed25519"):
             return VerificationResult.INVALID_ATTESTATION
         try:
             attestation_sig = _decode_signature(manifest.safety_attestation.signature)
-            auditor_key_bytes = _decode_ed25519_public_key(auditor_key.public_key)
+            auditor_key_bytes = (
+                decode_hybrid_public_key(auditor_key.public_key)
+                if auditor_hybrid
+                else _decode_ed25519_public_key(auditor_key.public_key)
+            )
             attestation_payload = canonicalize_safety_attestation(
                 manifest_dict["safety_attestation"],
                 manifest.bundle.content_hash,
             )
         except (binascii.Error, KeyError, TypeError, ValueError):
             return VerificationResult.INVALID_ATTESTATION
+        attestation_verifier = verify_hybrid if auditor_hybrid else self._verify_signature
         try:
-            attestation_signature_valid = self._verify_signature(
+            attestation_signature_valid = attestation_verifier(
                 auditor_key_bytes,
                 attestation_payload,
                 attestation_sig,

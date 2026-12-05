@@ -535,7 +535,14 @@ impl<'de> Deserialize<'de> for Csm1Code {
             namespace: wire.namespace,
             version: wire.version,
         };
-        Csm1Code::parse(&code.encode()).map_err(D::Error::custom)?;
+        let reparsed = Csm1Code::parse(&code.encode()).map_err(D::Error::custom)?;
+        let mut canonical = code.clone();
+        canonical.scopes.sort_by_key(|scope| scope.code());
+        if reparsed != canonical {
+            return Err(D::Error::custom(
+                "CSM1 code fields cannot be represented without ambiguity",
+            ));
+        }
         Ok(code)
     }
 }
@@ -829,6 +836,7 @@ impl Csm1Token {
             return Ok(Vec::new());
         }
         let mut values = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
         for candidate in raw.split(',') {
             let value = candidate.trim();
             if value.is_empty() || value.chars().any(char::is_control) {
@@ -836,7 +844,7 @@ impl Csm1Token {
                     "CSM1 token {name} entries must be non-empty and contain no control characters"
                 )));
             }
-            if values.iter().any(|existing| existing == value) {
+            if !seen.insert(value) {
                 return Err(VcpError::ParseError(format!(
                     "CSM1 token {name} entries must be unique"
                 )));
@@ -1148,7 +1156,16 @@ mod tests {
     #[test]
     fn compact_code_deserialization_cannot_bypass_wire_invariants() {
         let valid = serde_json::to_value(Csm1Code::parse("Z4+P:SEC@1.2.3").unwrap()).unwrap();
-        assert!(serde_json::from_value::<Csm1Code>(valid).is_ok());
+        assert!(serde_json::from_value::<Csm1Code>(valid.clone()).is_ok());
+        let unsorted = Csm1Code::parse("N5+F+E").unwrap();
+        assert_eq!(
+            serde_json::from_value::<Csm1Code>(serde_json::to_value(&unsorted).unwrap()).unwrap(),
+            unsorted,
+        );
+        let mut reassigned = valid;
+        reassigned["namespace"] = serde_json::json!("SEC@1.2.3");
+        reassigned["version"] = serde_json::Value::Null;
+        assert!(serde_json::from_value::<Csm1Code>(reassigned).is_err());
 
         for invalid in [
             serde_json::json!({
@@ -1360,6 +1377,24 @@ R:\u{1F9E0}focused:4|\u{1F4AD}calm:3";
         let over_limit = at_limit.replacen(prefix, "VCP:01.0:", 1);
         assert_eq!(over_limit.len(), Csm1Token::MAX_TOKEN_BYTES + 1);
         assert!(Csm1Token::parse(&over_limit).is_err());
+    }
+
+    #[test]
+    fn token_lists_preserve_input_order_and_reject_duplicates() {
+        for name in ["constraint", "flag", "private marker"] {
+            assert_eq!(
+                Csm1Token::parse_unique_list(" zeta,alpha,beta ", name).unwrap(),
+                vec!["zeta".to_string(), "alpha".to_string(), "beta".to_string()],
+            );
+            for raw in ["zeta,alpha,zeta", "zeta, zeta "] {
+                match Csm1Token::parse_unique_list(raw, name) {
+                    Err(VcpError::ParseError(message)) => {
+                        assert_eq!(message, format!("CSM1 token {name} entries must be unique"));
+                    }
+                    result => panic!("expected duplicate rejection, got {result:?}"),
+                }
+            }
+        }
     }
 
     #[test]

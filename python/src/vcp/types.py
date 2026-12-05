@@ -223,9 +223,23 @@ class CompetenceMeasurementBasis(str, Enum):
     SELF_REPORTED = "SELF_REPORTED"
 
 
+def _valid_competence_number(value: object, maximum: float | None = None) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value) and value >= 0 and (maximum is None or value <= maximum)
+    except (OverflowError, TypeError, ValueError):
+        return False
+
+
 @dataclass
 class CompetenceClaim:
-    """Domain-specific competence attestation."""
+    """Caller-supplied domain-specific competence claim.
+
+    ``assessor_id`` and ``measurement_basis`` describe the caller's assertion;
+    defaults and numeric validation establish no assessor identity or assessment
+    freshness. A host must establish those properties before relying on a claim.
+    """
 
     domain: str
     criterion: CompetenceCriterion
@@ -239,10 +253,28 @@ class CompetenceClaim:
     assessment_version: str = "1.0"
     jurisdiction: str = "GLOBAL"  # ISO 3166-1 alpha-2 or "GLOBAL"
 
+    def __post_init__(self) -> None:
+        for name in ("score", "confidence"):
+            if not _valid_competence_number(getattr(self, name), 1):
+                raise ValueError(f"{name} must be finite and within [0,1]")
+        if not _valid_competence_number(self.decay_rate):
+            raise ValueError("decay_rate must be finite and non-negative")
+        if (
+            isinstance(self.evidence_count, bool)
+            or not isinstance(self.evidence_count, int)
+            or self.evidence_count < 0
+        ):
+            raise ValueError("evidence_count must be a non-negative integer")
+
 
 @dataclass
 class SelfRegulationCommitment:
-    """User-defined engagement constraints."""
+    """Caller-supplied engagement constraints.
+
+    ``guardian_id`` and ``hard_stop`` are metadata. This dataclass authenticates
+    no guardian and performs no session termination or action enforcement.
+    Hosts must establish guardian authority and enforce accepted constraints.
+    """
 
     max_session_minutes: int | None = None
     max_daily_sessions: int | None = None
@@ -256,7 +288,13 @@ class SelfRegulationCommitment:
 
 @dataclass
 class CompetenceProfile:
-    """Aggregate competence profile with claims and self-regulation."""
+    """Aggregate caller-supplied competence and self-regulation metadata.
+
+    ``consent_id`` records a reference and establishes no consent by itself.
+    ``friction_override`` records a requested value and grants no authority to
+    bypass host policy. Authentication, freshness, consent and action enforcement
+    belong to a separately established host boundary.
+    """
 
     claims: list[CompetenceClaim] = field(default_factory=list)
     self_regulation: SelfRegulationCommitment | None = None
@@ -280,12 +318,14 @@ class CompetenceProfile:
     def meets_requirements(self, requirements: dict[str, float]) -> bool:
         """Check if profile meets minimum competence requirements."""
         for criterion_name, threshold in requirements.items():
+            if not _valid_competence_number(threshold, 1):
+                return False
             try:
                 criterion = CompetenceCriterion(criterion_name)
             except ValueError:
                 return False
             score = self.score_for(criterion)
-            if score is None or score < threshold:
+            if score is None or not _valid_competence_number(score, 1) or score < threshold:
                 return False
         return True
 
@@ -297,7 +337,20 @@ def apply_decay(
     evidence_count: int = 0,
 ) -> float:
     """Apply time-based decay to a competence score, decaying toward 0.5."""
-    if days_elapsed <= 0:
+    for name, value, maximum in (
+        ("score", score, 1),
+        ("days_elapsed", days_elapsed, None),
+        ("decay_rate", decay_rate, None),
+    ):
+        if not _valid_competence_number(value, maximum):
+            raise ValueError(f"{name} must be finite, non-negative and within its range")
+    if (
+        isinstance(evidence_count, bool)
+        or not isinstance(evidence_count, int)
+        or evidence_count < 0
+    ):
+        raise ValueError("evidence_count must be a non-negative integer")
+    if days_elapsed == 0:
         return score
     dampening = 1 / (1 + math.log(1 + evidence_count))
     effective_rate = decay_rate * dampening

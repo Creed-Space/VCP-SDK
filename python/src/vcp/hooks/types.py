@@ -199,7 +199,8 @@ class Hook:
         type: One of the six HookType values.
         priority: 0-100 inclusive. Higher runs first.
         action: The function to execute.
-        timeout_ms: Max execution time in milliseconds (1-30000).
+        timeout_ms: Action wait deadline in milliseconds (1-30000). Predicates
+            run outside this deadline, and timed-out action threads may continue.
         enabled: Whether the hook is active. Disabled hooks are skipped.
         condition: Optional predicate; hook fires only if true.
         description: Human-readable purpose description.

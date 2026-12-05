@@ -1,9 +1,13 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import importlib.util
 import json
+import sys
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = ROOT / "scripts" / "validate_review_ledger.py"
@@ -11,6 +15,25 @@ SPEC = importlib.util.spec_from_file_location("validate_review_ledger", SCRIPT)
 assert SPEC and SPEC.loader
 ledger_validator = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(ledger_validator)
+
+
+@pytest.mark.parametrize("status", [[], {}])
+def test_main_rejects_schema_errors_before_semantic_checks(
+    status: object,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    ledger = prepublication_ledger()
+    ledger["reviews"][0]["status"] = status
+    path = tmp_path / "invalid-review-ledger.json"
+    path.write_text(json.dumps(ledger))
+    monkeypatch.setattr(
+        sys, "argv", [str(SCRIPT), str(path), "--require-prepublication"]
+    )
+    assert ledger_validator.main() == 1
+    output = capsys.readouterr()
+    assert "schema reviews.0.status" in output.out + output.err
 
 
 def prepublication_ledger() -> dict[str, object]:
@@ -71,6 +94,74 @@ def semantic_problems(
         complete,
     )
     return problems.items
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "none", "missing", "source_bytes", "source_order", "combined",
+        "demo_commit", "spec_digest", "sdk_commit", "sdk_inventory",
+        "ledger_version", "source_version", "delivery_version", "delivery_commit",
+    ],
+)
+def test_candidate_binding_checks_frozen_source_and_actual_sdk_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mutation: str
+) -> None:
+    ledger = prepublication_ledger()
+    candidate = ledger["candidate"]
+    inventories = [
+        {
+            "repository": reviewed["name"], "commit": reviewed["commit"],
+            "working_tree_sha256": reviewed["working_tree_sha256"],
+            "source_file_count": 0, "source_bytes": 0,
+            "deleted_tracked_paths": [], "files": [],
+        }
+        for reviewed in candidate["repositories"]
+    ]
+    combined = ledger_validator.combined_candidate_sha256(inventories)
+    candidate["combined_candidate_sha256"] = combined
+    source = {
+        "schema": "vcp-candidate-manifest/1.0.0",
+        "repositories": inventories, "combined_candidate_sha256": combined,
+    }
+    actual = copy.deepcopy(inventories[2])
+    versions = {name: "4.2.0" for name in ("python", "rust", "webmcp")}
+    delivery = {
+        "schema": "vcp-sdk-release-manifest/1", "version": "4.2.0",
+        "source_commit": actual["commit"],
+    }
+    if mutation == "source_order":
+        source["repositories"] = list(reversed(inventories))
+    elif mutation == "combined":
+        source["combined_candidate_sha256"] = "0" * 64
+    elif mutation in ("demo_commit", "spec_digest", "sdk_commit"):
+        index, field = {
+            "demo_commit": (0, "commit"), "spec_digest": (1, "working_tree_sha256"),
+            "sdk_commit": (2, "commit"),
+        }[mutation]
+        candidate["repositories"][index][field] = "0" * (40 if field == "commit" else 64)
+    elif mutation == "sdk_inventory":
+        actual["working_tree_sha256"] = "0" * 64
+    elif mutation == "ledger_version":
+        candidate["versions"]["python"] = "9.0.0"
+    elif mutation == "source_version":
+        versions["rust"] = "9.0.0"
+    elif mutation == "delivery_version":
+        delivery["version"] = "9.0.0"
+    elif mutation == "delivery_commit":
+        delivery["source_commit"] = "0" * 40
+    raw = json.dumps(source).encode()
+    candidate["source_manifest_sha256"] = hashlib.sha256(raw).hexdigest()
+    source_path, delivery_path = tmp_path / "candidate.json", tmp_path / "release.json"
+    source_path.write_bytes(raw + (b"\n" if mutation == "source_bytes" else b""))
+    delivery_path.write_text(json.dumps(delivery))
+    monkeypatch.setattr(ledger_validator, "inventory_repository", lambda *_a, **_k: actual)
+    monkeypatch.setattr(ledger_validator, "sdk_versions", lambda: versions)
+    problems = ledger_validator.Problems()
+    ledger_validator.validate_candidate_binding(
+        ledger, problems, None if mutation == "missing" else source_path, delivery_path, "4.2.0"
+    )
+    assert bool(problems.items) == (mutation != "none"), problems.items
 
 
 def test_prepublication_allows_only_postpublication_gates_to_remain_pending() -> None:

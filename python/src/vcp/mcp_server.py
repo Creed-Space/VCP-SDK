@@ -8,7 +8,7 @@ Tools:
 - vcp_validate_token: Validate a VCP/I token string
 - vcp_parse_csm1: Parse a CSM1 constitutional code
 - vcp_encode_context: Encode context dimensions to VCP/A format
-- vcp_status: Get VCP feature flag status
+- vcp_status: Get static SDK capability declarations
 """
 
 import json
@@ -232,14 +232,11 @@ Returns wire format (emoji-based) and JSON format.""",
         ),
         Tool(
             name="vcp_status",
-            description="""Get VCP feature flag status.
+            description="""Get static SDK capability declarations and package version.
 
-Returns the current state of all VCP feature flags:
-- vcp_identity_enabled: VCP/I layer active
-- vcp_semantics_enabled: VCP/S layer active
-- vcp_adaptation_enabled: VCP/A layer active
-- vcp_full_stack_enabled: All layers active
-- vcp_strict_mode: Strict validation mode""",
+The legacy flag keys describe SDK support for identity, semantics, adaptation,
+the full stack and strict validation. They do not observe host configuration,
+active enforcement, or the runtime state of any feature.""",
             input_schema={
                 "type": "object",
                 "properties": {},
@@ -254,12 +251,11 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent]:
     tools = {tool.name: tool for tool in await list_tools()}
     if name not in tools:
         raise ValueError(f"Unknown tool: {name}")
-    errors = sorted(
-        Draft202012Validator(tools[name].input_schema).iter_errors(arguments),
-        key=lambda error: list(error.absolute_path),
+    error = next(
+        Draft202012Validator(tools[name].input_schema).iter_errors(arguments), None
     )
-    if errors:
-        raise ValueError(f"Invalid arguments for {name}: {errors[0].message}")
+    if error is not None:
+        raise ValueError(f"Invalid arguments for {name}: schema validation failed")
 
     if name == "vcp_validate_token":
         return await _handle_validate_token(arguments)
@@ -378,10 +374,12 @@ async def _handle_encode_context(arguments: dict[str, Any]) -> list[TextContent]
 
 
 async def _handle_status(_arguments: dict[str, Any]) -> list[TextContent]:
-    """Handle vcp_status tool call."""
+    """Report static library capabilities, without claiming runtime activation."""
     from vcp import __version__
 
     result = {
+        "status_scope": "static_sdk_capabilities",
+        "host_runtime_observed": False,
         "vcp_identity_enabled": True,
         "vcp_semantics_enabled": True,
         "vcp_adaptation_enabled": True,

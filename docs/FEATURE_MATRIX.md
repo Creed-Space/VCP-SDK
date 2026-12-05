@@ -44,6 +44,7 @@ This file is generated from `conformance/coverage-manifest.json`. Run
 | transport/bundle_verification | 1.0.0 | conformance-candidate | 8 | full | full | not_applicable |
 | transport/content_canonicalization | 1.0.0 | conformance-candidate | 18 | full | full | not_applicable |
 | transport/content_hashing | 1.0.0 | conformance-candidate | 13 | full | full | not_applicable |
+| transport/hybrid_signature | 1.0.0 | conformance-candidate | 9 | full | full | not_applicable |
 | transport/manifest_canonicalization | 1.0.0 | conformance-candidate | 8 | full | full | not_applicable |
 | transport/signature_verification | 1.0.0 | conformance-candidate | 9 | full | full | not_applicable |
 

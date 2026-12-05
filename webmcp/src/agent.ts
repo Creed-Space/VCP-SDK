@@ -262,7 +262,13 @@ function objectValue(input: unknown): Record<string, unknown> {
 	return input as Record<string, unknown>;
 }
 
-/** Parse a portable artifact without accepting undeclared authority fields. */
+/**
+ * Parse an authority-free portable artifact with top-level key, kind, version,
+ * and digest-syntax checks. Required and nested fields are not fully validated,
+ * and the digest is not recomputed. The returned type grants no authority.
+ * A host relying on an artifact must first validate its complete schema and
+ * separately establish the authority and evidence required for its use.
+ */
 export function parseAgentArtifact(input: unknown): AgentArtifact {
 	const document = parseAgentRuntimeDocument(input);
 	if (
@@ -274,7 +280,11 @@ export function parseAgentArtifact(input: unknown): AgentArtifact {
 	return document;
 }
 
-/** Parse a portable runtime document, including exact profile negotiation. */
+/**
+ * Parse a portable runtime document with profile-negotiation checks.
+ * Artifact branches use the limited checks documented by parseAgentArtifact;
+ * successful parsing establishes no authority or complete schema validity.
+ */
 export function parseAgentRuntimeDocument(input: unknown): AgentRuntimeDocument {
 	const value = objectValue(input);
 	const kind = value.kind;

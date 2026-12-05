@@ -270,6 +270,10 @@ describe('decodeContext vocabulary scanning', () => {
 });
 
 describe('buildContext', () => {
+  it.each(['constructor', 'toString', '__proto__'])('omits inherited vocabulary key %s', (value) => {
+    expect(buildContext({ time: value }).situational.time).toBeUndefined();
+  });
+
   it('resolves situational names to emojis', () => {
     const ctx = buildContext({ time: 'morning', space: 'home' });
     expect(ctx.situational.time).toEqual(['🌅']);

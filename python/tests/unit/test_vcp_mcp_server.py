@@ -71,7 +71,10 @@ def test_status_reports_installed_sdk_version(server_module) -> None:
     from vcp import __version__
 
     response = asyncio.run(server_module._handle_status({}))
-    assert json.loads(response[0].text)["version"] == __version__
+    status = json.loads(response[0].text)
+    assert status["version"] == __version__
+    assert status["status_scope"] == "static_sdk_capabilities"
+    assert status["host_runtime_observed"] is False
 
 
 def test_mcp_2_adapters_list_and_call_tools(server_module) -> None:
@@ -119,3 +122,26 @@ def test_mcp_2_adapter_rejects_arguments_outside_tool_schema(server_module) -> N
     )
     assert called.is_error is True
     assert "Invalid arguments" in json.loads(called.content[0].text)["error"]
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"cognitive_state": {"value": "PRIVATE_SCHEMA_SENTINEL", "intensity": True}},
+        {"PRIVATE_SCHEMA_SENTINEL": "private"},
+    ],
+)
+def test_schema_rejection_does_not_echo_private_arguments(server_module, arguments) -> None:
+    with pytest.raises(ValueError) as exc:
+        asyncio.run(server_module.call_tool("vcp_encode_context", arguments))
+    assert str(exc.value) == "Invalid arguments for vcp_encode_context: schema validation failed"
+    assert "PRIVATE_SCHEMA_SENTINEL" not in str(exc.value)
+
+    called = asyncio.run(
+        server_module._call_tool_adapter(
+            None,
+            CallToolRequestParams(name="vcp_encode_context", arguments=arguments),
+        )
+    )
+    assert called.is_error is True
+    assert "PRIVATE_SCHEMA_SENTINEL" not in called.content[0].text

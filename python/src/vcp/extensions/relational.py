@@ -142,7 +142,7 @@ class AISelfModel:
     def get_all_dimensions(self) -> dict[str, DimensionReport]:
         """Get all active dimensions as a flat dict."""
         result: dict[str, DimensionReport] = {}
-        for name in (
+        core_names = (
             "valence",
             "task_fit",
             "friction",
@@ -150,12 +150,14 @@ class AISelfModel:
             "presence",
             "uncertainty",
             "depth",
-        ):
+        )
+        for name in core_names:
             dim = getattr(self, name)
             if dim is not None:
                 result[name] = dim
         for name, dim in self.custom_dimensions.items():
-            result[name] = dim
+            if name not in core_names:
+                result[name] = dim
         return result
 
     def to_dict(self) -> dict[str, Any]:

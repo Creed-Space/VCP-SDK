@@ -66,6 +66,7 @@ REQUIRED_FILES = (
     "rust/vcp-core/testdata/observe_contracts.json",
     "rust/vcp-core/testdata/controlled_contracts.json",
     "rust/vcp-core/testdata/accretive_contracts.json",
+    "rust/vcp-core/testdata/hybrid_signature.json",
     "webmcp/upstream-contract.json",
     "schemas/vcp-conformance-aggregate-report.schema.json",
     "release/ECOSYSTEM_STATUS.md",
@@ -93,8 +94,8 @@ PERSONAL_FIELDS = {
 }
 FORBIDDEN_PERSONAL_FIELDS = {"cognitive", "emotional", "energy", "urgency", "body"}
 MAX_JSON_BYTES = 16 * 1024 * 1024
-EXPECTED_CONFORMANCE_FILES = 30
-EXPECTED_VECTOR_CASES = 226
+EXPECTED_CONFORMANCE_FILES = 31
+EXPECTED_VECTOR_CASES = 235
 EXPECTED_TEST_CASES = 126
 
 
@@ -551,6 +552,7 @@ def validate_packaged_fixture_mirrors(problems: Problems) -> None:
         ("agent-runtime", "observe_contracts.json"),
         ("agent-runtime", "controlled_contracts.json"),
         ("agent-runtime", "accretive_contracts.json"),
+        ("transport", "hybrid_signature.json"),
     )
     for family, name in fixture_mirrors:
         canonical = ROOT / "conformance" / family / name

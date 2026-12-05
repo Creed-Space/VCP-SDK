@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -17,6 +18,14 @@ pytestmark = pytest.mark.skipif(
     sys.platform == "win32",
     reason="the protected publication job runs only on ubuntu-24.04 Bash",
 )
+
+
+def test_dispatch_version_is_environment_data_in_every_shell_step() -> None:
+    workflow = yaml.safe_load(WORKFLOW.read_text())
+    assert workflow["env"]["VCP_RELEASE_VERSION"] == "${{ inputs.version }}"
+    for job in workflow["jobs"].values():
+        for step in job.get("steps", []):
+            assert re.search(r"\$\{\{\s*inputs\.version\s*\}\}", step.get("run", "")) is None
 
 
 def materialization_script() -> str:

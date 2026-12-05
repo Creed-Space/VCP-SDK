@@ -963,6 +963,40 @@
       "version": "1.0.0"
     },
     {
+      "case_count": 9,
+      "fixture": "conformance/transport/hybrid_signature.json",
+      "implementations": {
+        "python": {
+          "applicable_cases": 9,
+          "case_statuses": {
+            "checked": 9
+          },
+          "checked_cases": 9,
+          "status": "full"
+        },
+        "rust": {
+          "applicable_cases": 9,
+          "case_statuses": {
+            "checked": 9
+          },
+          "checked_cases": 9,
+          "status": "full"
+        },
+        "webmcp": {
+          "applicable_cases": 0,
+          "case_statuses": {
+            "not_applicable": 9
+          },
+          "checked_cases": 0,
+          "status": "not_applicable"
+        }
+      },
+      "maturity": "conformance-candidate",
+      "runner": "conformance/runners/transport_parity.py",
+      "suite": "transport/hybrid_signature",
+      "version": "1.0.0"
+    },
+    {
       "case_count": 8,
       "fixture": "conformance/transport/manifest_canonicalization.json",
       "implementations": {
@@ -1040,6 +1074,6 @@
   "schema": "vcp-feature-matrix/1",
   "source": {
     "path": "conformance/coverage-manifest.json",
-    "sha256": "94c607f0f64275e11a60da4453537d229225970abcb423005c71e0ebd1206dd5"
+    "sha256": "075ea733a07f4b3a129b216edf66ca576b2290e602f5a24651c72e526e1c4452"
   }
 }

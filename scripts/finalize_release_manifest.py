@@ -41,10 +41,10 @@ def main() -> int:
                 path.unlink()
         records: list[dict[str, object]] = []
         for path in sorted(root.rglob("*")):
-            if path.is_dir():
-                continue
             metadata = os.lstat(path)
             relative = path.relative_to(root).as_posix()
+            if stat.S_ISDIR(metadata.st_mode):
+                continue
             if stat.S_ISLNK(metadata.st_mode) or not stat.S_ISREG(metadata.st_mode):
                 raise ValueError(f"release contains a non-regular file: {relative}")
             if metadata.st_size > MAX_FILE_BYTES:

@@ -2,7 +2,9 @@
 VCP/A Redis-backed State Tracking.
 
 Provides persistent state tracking across multiple workers via Redis.
-Falls back to in-memory StateTracker if Redis is unavailable.
+HybridStateTracker provides local in-memory continuity when Redis is unavailable.
+Persistence and deletion are best effort on compatibility clients and deletion
+errors are suppressed. Successful returns are not durability or erasure receipts.
 
 Uses sync Redis client since PDP plugins run in sync context.
 """
@@ -41,8 +43,8 @@ def get_sync_redis_client() -> redis.Redis | None:
         # Test connection
         client.ping()
         return client
-    except Exception as e:
-        logger.debug(f"VCP: Sync Redis unavailable: {e}")
+    except Exception:
+        logger.debug("VCP: Sync Redis unavailable")
         return None
 
 
@@ -56,6 +58,13 @@ class RedisStateTracker:
     Official Redis clients use WATCH/MULTI optimistic transactions so a
     concurrent writer is retried instead of overwritten. Local handler
     registration and invocation are protected by an instance lock.
+
+    Clients without WATCH/MULTI use best-effort writes, whose failures are
+    logged and suppressed. Reads return empty history after errors; clear()
+    suppresses deletion errors. Return values do not certify persistence or
+    deletion. TTL applies to Redis keys only. max_history bounds entry count,
+    not serialized bytes or per-context size. Hosts accepting lower-trust
+    inputs must apply their own size and resource limits before ingestion.
     """
 
     # Redis key prefix
@@ -138,8 +147,8 @@ class RedisStateTracker:
                     return self._record_without_transactions(context, now_iso)
                 try:
                     history = self._decode_history(raw_history)
-                except (TypeError, ValueError) as exc:
-                    logger.warning("VCP Redis history read error: %s", exc)
+                except (TypeError, ValueError):
+                    logger.warning("VCP Redis history read error")
                     history = []
 
                 transition = self._transition_from_history(history, context)
@@ -163,7 +172,7 @@ class RedisStateTracker:
                 try:
                     pipeline.reset()
                 except Exception:
-                    logger.debug("VCP Redis pipeline reset failed", exc_info=True)
+                    logger.debug("VCP Redis pipeline reset failed")
 
         raise RuntimeError("VCP Redis history update exceeded transaction retry limit")
 
@@ -179,12 +188,8 @@ class RedisStateTracker:
                 self._ttl_seconds,
                 json.dumps(history),
             )
-        except Exception as exc:
-            logger.warning(
-                "VCP Redis write error during history update: %s: %s",
-                type(exc).__name__,
-                exc,
-            )
+        except Exception:
+            logger.warning("VCP Redis write error during history update")
         self._invoke_handlers(transition)
         return transition
 
@@ -202,8 +207,8 @@ class RedisStateTracker:
         for handler in self._handlers[transition.severity]:
             try:
                 handler(transition)
-            except Exception as exc:
-                logger.warning("VCP transition handler error: %s", exc)
+            except Exception:
+                logger.warning("VCP transition handler error")
 
     def _get_history(self) -> list[dict[str, Any]]:
         """Get history from Redis.
@@ -214,8 +219,8 @@ class RedisStateTracker:
         try:
             data: str | bytes | None = self._redis.get(self._history_key)
             return self._decode_history(data)
-        except Exception as exc:
-            logger.warning("VCP Redis history read error: %s", exc)
+        except Exception:
+            logger.warning("VCP Redis history read error")
         return []
 
     def _decode_history(self, data: str | bytes | None) -> list[dict[str, Any]]:
@@ -326,19 +331,25 @@ class RedisStateTracker:
             return len(self._get_history())
 
     def clear(self) -> None:
-        """Clear all history."""
+        """Attempt to delete this session's Redis history; errors are suppressed.
+
+        A successful return does not confirm deletion.
+        """
         with self._lock:
             try:
                 self._redis.delete(self._history_key)
-            except Exception as e:
-                logger.warning(f"VCP Redis delete error: {e}")
+            except Exception:
+                logger.warning("VCP Redis delete error")
 
 
 class HybridStateTracker:
     """State tracker that uses Redis when available, falls back to in-memory.
 
     Provides a unified sync interface. Redis is used for cross-worker
-    persistence; memory tracker provides immediate response.
+    persistence; memory tracker provides immediate response. Empty Redis
+    history (including TTL expiry or another worker's clear) also falls back
+    to local memory, which has no TTL or cross-worker tombstone. This provides
+    local continuity, not globally authoritative state or global deletion.
     """
 
     def __init__(
@@ -392,8 +403,8 @@ class HybridStateTracker:
                 # Also record to memory for handler invocation
                 self._memory_tracker.record(context)
                 return transition
-            except Exception as e:
-                logger.warning(f"VCP Redis record failed, using memory: {e}")
+            except Exception:
+                logger.warning("VCP Redis record failed, using memory")
 
         # Memory-only fallback
         return self._memory_tracker.record(context)
@@ -410,36 +421,34 @@ class HybridStateTracker:
 
     @property
     def current(self) -> VCPContext | None:
-        """Get current context (prefer Redis for cross-worker consistency)."""
+        """Prefer nonempty Redis history, otherwise return local memory context."""
         if self._redis_tracker:
             try:
                 current = self._redis_tracker.current
                 if current is not None:
                     return current
-            except Exception as e:
-                logger.warning(
-                    "Failed to get current context from Redis: "
-                    f"{type(e).__name__}: {e}. Using memory fallback."
-                )
+            except Exception:
+                logger.warning("Failed to get current context from Redis; using memory fallback")
         return self._memory_tracker.current
 
     @property
     def history_count(self) -> int:
-        """Get history count (prefer Redis for cross-worker consistency)."""
+        """Prefer a nonzero Redis count, otherwise return local memory count."""
         if self._redis_tracker:
             try:
                 count = self._redis_tracker.history_count
                 if count:
                     return count
-            except Exception as e:
-                logger.warning(
-                    "Failed to get history count from Redis: "
-                    f"{type(e).__name__}: {e}. Using memory fallback."
-                )
+            except Exception:
+                logger.warning("Failed to get history count from Redis; using memory fallback")
         return self._memory_tracker.history_count
 
     def clear(self) -> None:
-        """Clear all history from both backends."""
+        """Clear this instance's memory and attempt to delete Redis history.
+
+        Redis deletion errors are suppressed. Other workers' memory is
+        unaffected, and a successful return does not confirm global deletion.
+        """
         self._memory_tracker.clear()
         if self._redis_tracker:
             self._redis_tracker.clear()
@@ -453,5 +462,5 @@ class HybridStateTracker:
 
     @property
     def uses_redis(self) -> bool:
-        """Check if Redis persistence is active."""
+        """Check whether a Redis tracker is configured, without a health check."""
         return self._redis_tracker is not None

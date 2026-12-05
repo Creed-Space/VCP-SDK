@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import gzip
+import importlib.util
 import io
 import subprocess
 import sys
 import tarfile
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
 NORMALIZER = ROOT / "scripts" / "normalize_python_sdist.py"
@@ -76,3 +79,30 @@ def test_normalizer_rejects_parent_traversal(tmp_path: Path) -> None:
 
     assert result.returncode == 1
     assert "unsafe source-distribution member" in result.stderr
+
+
+@pytest.mark.parametrize("constructor", ["gzip", "tar"])
+def test_normalizer_cleans_temporary_file_when_writer_creation_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, constructor: str
+) -> None:
+    spec = importlib.util.spec_from_file_location("sdist_normalizer", NORMALIZER)
+    assert spec is not None and spec.loader is not None
+    normalizer = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(normalizer)
+    source = tmp_path / "example.tar.gz"
+    original = b"original archive remains untouched"
+    source.write_bytes(original)
+    monkeypatch.setattr(normalizer, "normalized_members", lambda path, epoch: [])
+
+    def fail_writer(*args, **kwargs):
+        raise OSError("writer construction failed")
+
+    if constructor == "gzip":
+        monkeypatch.setattr(normalizer.gzip, "GzipFile", fail_writer)
+    else:
+        monkeypatch.setattr(normalizer.tarfile, "open", fail_writer)
+    with pytest.raises(OSError, match="writer construction failed"):
+        normalizer.normalize(source, 1234567890)
+
+    assert source.read_bytes() == original
+    assert list(tmp_path.glob(".*.tmp")) == []

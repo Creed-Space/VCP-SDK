@@ -80,6 +80,11 @@ class TestLoadFromDict:
         config = load_from_dict({"hooks": [_minimal_entry(enabled=False)]})
         assert config.hooks[0].enabled is False
 
+    @pytest.mark.parametrize("enabled", ["false", "true", 0, 1, None, [], {}])
+    def test_enabled_rejects_non_booleans(self, enabled) -> None:
+        with pytest.raises(HookConfigError, match="enabled must be a boolean"):
+            load_from_dict({"hooks": [_minimal_entry(enabled=enabled)]})
+
     def test_description_and_metadata(self) -> None:
         config = load_from_dict(
             {

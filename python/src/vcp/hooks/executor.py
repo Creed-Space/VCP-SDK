@@ -35,11 +35,16 @@ class HookExecutor:
     Processes hooks in priority order (descending), with deployment hooks
     running before session hooks at equal priority. Handles:
     - Predicate evaluation (skip hooks whose condition returns False)
-    - Timeout enforcement per hook
+    - Action wait deadlines; predicates run synchronously without a deadline
     - Exception handling (fail closed: abort the chain)
     - Abort semantics (halt chain on first abort)
     - Modify semantics (pass modified data to next hook)
     - Chain state passing between hooks
+
+    Callbacks execute in-process with the caller's authority. An action timeout
+    stops waiting and aborts the chain; its daemon thread can keep running and
+    performing external side effects. No cancellation, rollback or aggregate
+    concurrency bound is provided.
     """
 
     def __init__(self, registry: HookRegistry) -> None:
@@ -232,8 +237,9 @@ class HookExecutor:
     def _execute_with_timeout(hook: Hook, hook_input: HookInput) -> HookResult:
         """Execute a hook action with timeout enforcement.
 
-        Uses a background thread to enforce the timeout. If the hook
-        exceeds its timeout_ms, raises _HookTimeoutError.
+        Uses a background thread and raises _HookTimeoutError if waiting exceeds
+        timeout_ms. This does not terminate the action thread or undo its effects.
+        Predicate evaluation occurs synchronously outside this wait deadline.
 
         Args:
             hook: The hook to execute.

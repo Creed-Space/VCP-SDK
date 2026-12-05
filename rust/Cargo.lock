@@ -2128,6 +2128,7 @@ dependencies = [
 name = "vcp-core"
 version = "4.2.0"
 dependencies = [
+ "aws-lc-rs",
  "base64 0.23.1",
  "chrono",
  "criterion",

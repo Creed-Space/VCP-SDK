@@ -124,12 +124,6 @@ class StateTracker:
         previous = self._history[-1][1]
         transition = self._detect_transition(previous, context)
 
-        self._history.append((now, context))
-
-        # Trim history if needed
-        if len(self._history) > self._max_history:
-            self._history = self._history[-self._max_history :]
-
         # Fire on_transition hook (if executor configured)
         if transition.severity != TransitionSeverity.NONE and self._hook_executor is not None:
             try:
@@ -154,20 +148,21 @@ class StateTracker:
                     ),
                 )
                 if hook_result.status == "aborted":
-                    # Hook aborted the transition -- remove the recorded entry
-                    # and return None to indicate the transition was blocked
-                    self._history.pop()
                     return None
             except Exception:
                 # An executor-level failure is indistinguishable from a hook
                 # rejection. Roll back rather than bypassing the policy hook.
-                self._history.pop()
                 import logging
 
                 logging.getLogger(__name__).exception(
                     "on_transition hook execution error; transition rolled back"
                 )
                 return None
+
+        # Rejection must preserve the complete accepted history, even at capacity.
+        self._history.append((now, context))
+        if len(self._history) > self._max_history:
+            self._history = self._history[-self._max_history :]
 
         # Invoke handlers and record metric
         if transition.severity != TransitionSeverity.NONE:
@@ -222,8 +217,8 @@ class StateTracker:
         return Transition(
             severity=severity,
             changed_dimensions=changed,
-            previous=previous,
-            current=current,
+            previous=self._snapshot(previous),
+            current=self._snapshot(current),
             timestamp=datetime.now(timezone.utc),
         )
 

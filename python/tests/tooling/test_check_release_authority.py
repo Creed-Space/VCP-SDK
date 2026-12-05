@@ -34,6 +34,8 @@ def test_publish_uses_external_ledger_path(tmp_path: Path) -> None:
     assert result.returncode == 1
     assert "review ledger is missing" not in result.stderr
     assert "has not passed prepublication validation" in result.stderr
+    assert "publication requires the exact coordinated source manifest" in result.stderr
+    assert "publication requires the exact primary SDK release manifest" in result.stderr
 
 
 def test_publish_fails_closed_when_external_ledger_is_missing(

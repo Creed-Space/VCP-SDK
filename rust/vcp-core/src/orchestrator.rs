@@ -7,7 +7,7 @@
 //! 2. Parse manifest JSON (schema validation)
 //! 3. Content hash verification (SHA-256)
 //! 4. Issuer trust lookup
-//! 5. Issuer signature verification (Ed25519)
+//! 5. Issuer signature verification (Ed25519, or Ed25519+ML-DSA-65 for a hybrid anchor)
 //! 6. Auditor trust + safety attestation verification
 //! 7. Temporal validation (iat, nbf, exp, jti)
 //! 8. Replay detection (JTI cache)
@@ -38,6 +38,10 @@ use regex::Regex;
 use serde_json::Value;
 
 use crate::error::{VcpError, VcpResult, VerificationCode};
+use crate::pq::{
+    decode_hybrid_public_key, is_hybrid_algorithm, verify_hybrid_signature,
+    verify_manifest_hybrid_signature,
+};
 use crate::revocation::{RevocationChecker, RevocationDecision};
 use crate::transport::{
     parse_json_strict, verify_content_hash, verify_ed25519_signature, verify_manifest_signature,
@@ -251,6 +255,16 @@ fn decode_public_key(value: &str) -> Option<Vec<u8>> {
     (decoded.len() == 32).then_some(decoded)
 }
 
+/// Decode a trust-anchor or manifest key for the anchor's suite. Hybrid keys
+/// must carry the `ed25519+mldsa65:` tag; Ed25519 keys keep their existing forms.
+fn decode_anchor_key(value: &str, hybrid: bool) -> Option<Vec<u8>> {
+    if hybrid {
+        decode_hybrid_public_key(value)
+    } else {
+        decode_public_key(value)
+    }
+}
+
 fn canonicalize_attestation(attestation: &Value, content_hash: &str) -> Option<Vec<u8>> {
     let mut payload = serde_json::Map::new();
     for field in [
@@ -283,6 +297,7 @@ pub struct Orchestrator {
     max_content_size: usize,
     max_exp_days: u32,
     injection_patterns: Vec<Regex>,
+    require_pq: bool,
 }
 
 impl Orchestrator {
@@ -309,6 +324,7 @@ impl Orchestrator {
             max_content_size: MAX_CONTENT_SIZE,
             max_exp_days: u32::try_from(MAX_EXP_DAYS).unwrap_or(90),
             injection_patterns,
+            require_pq: false,
         }
     }
 
@@ -328,6 +344,18 @@ impl Orchestrator {
     #[must_use]
     pub fn with_revocation_checker(mut self, checker: RevocationChecker) -> Self {
         self.revocation_checker = checker;
+        self
+    }
+
+    /// Require post-quantum (`Ed25519+ML-DSA-65`) issuer and auditor anchors.
+    ///
+    /// Off by default, which keeps Ed25519 deployments verifying exactly as
+    /// before. When on, an Ed25519-only issuer anchor yields
+    /// [`VerificationCode::InvalidSignature`] and an Ed25519-only auditor
+    /// anchor yields [`VerificationCode::InvalidAttestation`].
+    #[must_use]
+    pub fn with_require_pq(mut self, require_pq: bool) -> Self {
+        self.require_pq = require_pq;
         self
     }
 
@@ -375,7 +403,7 @@ impl Orchestrator {
         }
 
         // Step 6: Auditor trust + attestation.
-        if let Some(code) = Self::verify_attestation(&manifest, ctx) {
+        if let Some(code) = Self::verify_attestation(&manifest, ctx, self.require_pq) {
             return code;
         }
 
@@ -461,14 +489,27 @@ impl Orchestrator {
         let Some(claimed_public_key) = issuer.get("public_key").and_then(Value::as_str) else {
             return Some(VerificationCode::InvalidSchema);
         };
-        if !anchor.algorithm.eq_ignore_ascii_case("ed25519") {
+        // The anchor's algorithm selects the verifier; the manifest's declared
+        // algorithm must name the same suite. A hybrid anchor never accepts an
+        // Ed25519-only signature and an Ed25519 anchor never accepts a hybrid one.
+        let hybrid = is_hybrid_algorithm(&anchor.algorithm);
+        if !hybrid && !anchor.algorithm.eq_ignore_ascii_case("ed25519") {
+            return Some(VerificationCode::InvalidSignature);
+        }
+        if self.require_pq && !hybrid {
             return Some(VerificationCode::InvalidSignature);
         }
 
         let Some(signature) = manifest.get("signature") else {
             return Some(VerificationCode::InvalidSignature);
         };
-        if signature.get("algorithm").and_then(Value::as_str) != Some("ed25519") {
+        let declared_algorithm = signature.get("algorithm").and_then(Value::as_str);
+        let algorithm_matches = if hybrid {
+            declared_algorithm.is_some_and(is_hybrid_algorithm)
+        } else {
+            declared_algorithm == Some("ed25519")
+        };
+        if !algorithm_matches {
             return Some(VerificationCode::InvalidSignature);
         }
         let Some(sig_value) = signature.get("value").and_then(Value::as_str) else {
@@ -493,19 +534,21 @@ impl Orchestrator {
         if declared_fields.as_ref() != Some(&expected_fields) {
             return Some(VerificationCode::InvalidSignature);
         }
-        let Some(key_bytes) = decode_public_key(&anchor.public_key) else {
+        let Some(key_bytes) = decode_anchor_key(&anchor.public_key, hybrid) else {
             return Some(VerificationCode::InvalidSignature);
         };
-        let Some(claimed_key_bytes) = decode_public_key(claimed_public_key) else {
+        let Some(claimed_key_bytes) = decode_anchor_key(claimed_public_key, hybrid) else {
             return Some(VerificationCode::InvalidSignature);
         };
         if claimed_key_bytes != key_bytes {
             return Some(VerificationCode::UntrustedIssuer);
         }
-        if !matches!(
-            verify_manifest_signature(manifest, &key_bytes, sig_value),
-            Ok(true)
-        ) {
+        let verified = if hybrid {
+            verify_manifest_hybrid_signature(manifest, &key_bytes, sig_value)
+        } else {
+            verify_manifest_signature(manifest, &key_bytes, sig_value)
+        };
+        if !matches!(verified, Ok(true)) {
             return Some(VerificationCode::InvalidSignature);
         }
 
@@ -513,7 +556,11 @@ impl Orchestrator {
     }
 
     /// Verify auditor trust and safety attestation (step 6).
-    fn verify_attestation(manifest: &Value, ctx: &VerificationContext) -> Option<VerificationCode> {
+    fn verify_attestation(
+        manifest: &Value,
+        ctx: &VerificationContext,
+        require_pq: bool,
+    ) -> Option<VerificationCode> {
         let Some(attestation) = manifest.get("safety_attestation") else {
             return Some(VerificationCode::InvalidAttestation);
         };
@@ -539,13 +586,17 @@ impl Orchestrator {
         else {
             return Some(VerificationCode::UntrustedAuditor);
         };
-        if !anchor.algorithm.eq_ignore_ascii_case("ed25519") {
+        let hybrid = is_hybrid_algorithm(&anchor.algorithm);
+        if !hybrid && !anchor.algorithm.eq_ignore_ascii_case("ed25519") {
+            return Some(VerificationCode::InvalidAttestation);
+        }
+        if require_pq && !hybrid {
             return Some(VerificationCode::InvalidAttestation);
         }
         let Some(signature) = attestation.get("signature").and_then(Value::as_str) else {
             return Some(VerificationCode::InvalidAttestation);
         };
-        let Some(key_bytes) = decode_public_key(&anchor.public_key) else {
+        let Some(key_bytes) = decode_anchor_key(&anchor.public_key, hybrid) else {
             return Some(VerificationCode::InvalidAttestation);
         };
         let Some(content_hash) = manifest
@@ -558,10 +609,12 @@ impl Orchestrator {
         let Some(payload) = canonicalize_attestation(attestation, content_hash) else {
             return Some(VerificationCode::InvalidAttestation);
         };
-        if !matches!(
-            verify_ed25519_signature(&payload, &key_bytes, signature),
-            Ok(true)
-        ) {
+        let verified = if hybrid {
+            verify_hybrid_signature(&payload, &key_bytes, signature)
+        } else {
+            verify_ed25519_signature(&payload, &key_bytes, signature)
+        };
+        if !matches!(verified, Ok(true)) {
             return Some(VerificationCode::InvalidAttestation);
         }
 
@@ -1501,5 +1554,232 @@ mod tests {
                 VerificationCode::InvalidSchema
             );
         }
+    }
+}
+
+#[cfg(all(test, not(all(target_arch = "wasm32", target_os = "unknown"))))]
+mod hybrid_tests {
+    //! Issuer and auditor verification with `Ed25519+ML-DSA-65` anchors.
+    use super::*;
+    use crate::pq::{encode_hybrid_public_key, hybrid_public_key, sign_hybrid, HYBRID_ALGORITHM};
+    use crate::transport::{compute_content_hash, sign_manifest};
+    use crate::trust::{AnchorState, AnchorType, TrustAnchor, TrustConfig};
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine as _;
+    use chrono::{Duration as ChronoDuration, Utc};
+    use ed25519_dalek::{Signer, SigningKey};
+
+    const ED_ISSUER: [u8; 32] = [21; 32];
+    const ML_ISSUER: [u8; 32] = [22; 32];
+    const ED_AUDITOR: [u8; 32] = [23; 32];
+    const ML_AUDITOR: [u8; 32] = [24; 32];
+    const CONTENT: &str = "Be kind.";
+
+    fn anchor(
+        id: &str,
+        key_id: &str,
+        algorithm: &str,
+        public_key: String,
+        kind: AnchorType,
+    ) -> TrustAnchor {
+        TrustAnchor {
+            id: id.into(),
+            key_id: key_id.into(),
+            algorithm: algorithm.into(),
+            public_key,
+            anchor_type: kind,
+            valid_from: Utc::now() - ChronoDuration::days(1),
+            valid_until: Utc::now() + ChronoDuration::days(365),
+            state: AnchorState::Active,
+        }
+    }
+
+    fn hybrid_key(ed: &[u8; 32], ml: &[u8; 32]) -> String {
+        encode_hybrid_public_key(&hybrid_public_key(ed, ml).unwrap()).unwrap()
+    }
+
+    fn ed_key(ed: &[u8; 32]) -> String {
+        format!(
+            "ed25519:{}",
+            STANDARD.encode(SigningKey::from_bytes(ed).verifying_key().to_bytes())
+        )
+    }
+
+    /// Issuer and auditor anchors; `hybrid_issuer` / `hybrid_auditor` choose the suite.
+    fn trust(hybrid_issuer: bool, hybrid_auditor: bool) -> TrustConfig {
+        let mut config = TrustConfig::new();
+        let (alg, key) = if hybrid_issuer {
+            (HYBRID_ALGORITHM, hybrid_key(&ED_ISSUER, &ML_ISSUER))
+        } else {
+            ("ed25519", ed_key(&ED_ISSUER))
+        };
+        config.add_issuer(
+            "pq-issuer",
+            anchor("pq-issuer", "pq-key-01", alg, key, AnchorType::Issuer),
+        );
+        let (alg, key) = if hybrid_auditor {
+            (HYBRID_ALGORITHM, hybrid_key(&ED_AUDITOR, &ML_AUDITOR))
+        } else {
+            ("ed25519", ed_key(&ED_AUDITOR))
+        };
+        config.add_auditor(
+            "pq-auditor",
+            anchor("pq-auditor", "pq-aud-01", alg, key, AnchorType::Auditor),
+        );
+        config
+    }
+
+    fn manifest(hybrid_issuer: bool, hybrid_auditor: bool) -> Value {
+        let now = Utc::now();
+        let issuer_key = if hybrid_issuer {
+            hybrid_key(&ED_ISSUER, &ML_ISSUER)
+        } else {
+            ed_key(&ED_ISSUER)
+        };
+        let mut manifest = serde_json::json!({
+            "vcp_version": "2.0",
+            "bundle": {"id": "pq-bundle", "version": "1.0.0", "content_hash": compute_content_hash(CONTENT).unwrap()},
+            "issuer": {"id": "pq-issuer", "key_id": "pq-key-01", "public_key": issuer_key},
+            "safety_attestation": {
+                "auditor": "pq-auditor", "auditor_key_id": "pq-aud-01",
+                "reviewed_at": now.to_rfc3339(), "attestation_type": "injection-safe", "signature": ""
+            },
+            "timestamps": {
+                "iat": now.to_rfc3339(),
+                "nbf": (now - ChronoDuration::hours(1)).to_rfc3339(),
+                "exp": (now + ChronoDuration::days(30)).to_rfc3339(),
+                "jti": format!("jti-pq-{}", rand::random::<u64>()),
+            },
+            "budget": {"token_count": 10, "tokenizer": "cl100k_base", "max_context_share": 0.25},
+        });
+        let hash = manifest["bundle"]["content_hash"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let payload = canonicalize_attestation(&manifest["safety_attestation"], &hash).unwrap();
+        let attestation_sig = if hybrid_auditor {
+            sign_hybrid(&payload, &ED_AUDITOR, &ML_AUDITOR).unwrap()
+        } else {
+            SigningKey::from_bytes(&ED_AUDITOR)
+                .sign(&payload)
+                .to_bytes()
+                .to_vec()
+        };
+        manifest["safety_attestation"]["signature"] =
+            Value::String(format!("base64:{}", STANDARD.encode(attestation_sig)));
+        let fields: Vec<Value> = manifest
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .map(Value::String)
+            .collect();
+        manifest["signature"] = serde_json::json!({
+            "algorithm": if hybrid_issuer { HYBRID_ALGORITHM } else { "ed25519" },
+            "signed_fields": fields,
+            "value": "",
+        });
+        let signature = if hybrid_issuer {
+            crate::pq::sign_manifest_hybrid(&manifest, &ED_ISSUER, &ML_ISSUER).unwrap()
+        } else {
+            sign_manifest(&manifest, &ED_ISSUER).unwrap()
+        };
+        manifest["signature"]["value"] = Value::String(format!("base64:{signature}"));
+        manifest
+    }
+
+    fn verify(trust_config: &TrustConfig, manifest: &Value, require_pq: bool) -> VerificationCode {
+        let mut orch = Orchestrator::new(trust_config.clone()).with_require_pq(require_pq);
+        let ctx = VerificationContext::new(trust_config.clone());
+        orch.verify(&manifest.to_string(), CONTENT, &ctx)
+    }
+
+    #[test]
+    fn hybrid_issuer_and_auditor_verify() {
+        let t = trust(true, true);
+        assert_eq!(
+            verify(&t, &manifest(true, true), false),
+            VerificationCode::Valid
+        );
+        assert_eq!(
+            verify(&t, &manifest(true, true), true),
+            VerificationCode::Valid
+        );
+    }
+
+    #[test]
+    fn ed25519_anchors_unchanged_and_require_pq_rejects_them() {
+        let t = trust(false, false);
+        assert_eq!(
+            verify(&t, &manifest(false, false), false),
+            VerificationCode::Valid
+        );
+        assert_eq!(
+            verify(&t, &manifest(false, false), true),
+            VerificationCode::InvalidSignature
+        );
+        // Hybrid issuer, Ed25519 auditor: require_pq rejects at the attestation.
+        let mixed = trust(true, false);
+        assert_eq!(
+            verify(&mixed, &manifest(true, false), false),
+            VerificationCode::Valid
+        );
+        assert_eq!(
+            verify(&mixed, &manifest(true, false), true),
+            VerificationCode::InvalidAttestation
+        );
+    }
+
+    #[test]
+    fn algorithm_must_match_anchor() {
+        // Ed25519-signed manifest against hybrid anchors: rejected.
+        assert_eq!(
+            verify(&trust(true, true), &manifest(false, false), false),
+            VerificationCode::InvalidSignature
+        );
+        // Hybrid-signed manifest against Ed25519 anchors: rejected.
+        assert_eq!(
+            verify(&trust(false, false), &manifest(true, true), false),
+            VerificationCode::InvalidSignature
+        );
+        // Hybrid issuer signature declared as ed25519: rejected.
+        let mut m = manifest(true, true);
+        m["signature"]["algorithm"] = Value::String("ed25519".into());
+        assert_eq!(
+            verify(&trust(true, true), &m, false),
+            VerificationCode::InvalidSignature
+        );
+        // Hybrid anchor, Ed25519-only auditor signature: rejected.
+        assert_eq!(
+            verify(&trust(true, true), &manifest(true, false), false),
+            VerificationCode::InvalidAttestation
+        );
+    }
+
+    #[test]
+    fn hybrid_signature_halves_cannot_stand_alone() {
+        let t = trust(true, true);
+        let mut m = manifest(true, true);
+        let sig = m["signature"]["value"]
+            .as_str()
+            .unwrap()
+            .trim_start_matches("base64:")
+            .to_string();
+        let raw = STANDARD.decode(sig).unwrap();
+        // Ed25519 half only.
+        m["signature"]["value"] = Value::String(format!("base64:{}", STANDARD.encode(&raw[..64])));
+        assert_eq!(verify(&t, &m, false), VerificationCode::InvalidSignature);
+        // Flip one byte of the ML-DSA half.
+        let mut flipped = raw.clone();
+        flipped[100] ^= 1;
+        m["signature"]["value"] = Value::String(format!("base64:{}", STANDARD.encode(&flipped)));
+        assert_eq!(verify(&t, &m, false), VerificationCode::InvalidSignature);
+        // Tampered signed content.
+        let mut tampered = manifest(true, true);
+        tampered["budget"]["token_count"] = serde_json::json!(11);
+        assert_eq!(
+            verify(&t, &tampered, false),
+            VerificationCode::InvalidSignature
+        );
     }
 }

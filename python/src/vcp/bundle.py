@@ -20,6 +20,7 @@ from .canonicalize import (
     parse_json_strict,
     parse_rfc3339_utc,
 )
+from .pq import HYBRID_ALGORITHM, HYBRID_PREFIX
 from .types import (
     AttestationType,
     Budget,
@@ -67,11 +68,11 @@ _MANIFEST_TOKENIZERS = frozenset({"cl100k_base", "p50k_base", "r50k_base", "gpt2
 
 
 def _validate_manifest_shape(data: dict[str, Any]) -> None:
-    """Enforce the schema constraints that dataclass construction cannot.
+    """Check selected schema constraints before dictionary construction.
 
-    Mirrors the type/const rules of ``schemas/vcp-manifest-v2.schema.json``
-    so that a malformed manifest fails as a schema error instead of surfacing
-    later as an unrelated verification result.
+    These checks cover part of ``schemas/vcp-manifest-v2.schema.json``;
+    they do not establish full schema conformance or validate direct Manifest
+    construction. Malformed values covered here raise a schema ValueError.
     """
     if not isinstance(data, dict):
         raise ValueError("manifest must be an object")
@@ -101,7 +102,8 @@ def _validate_manifest_shape(data: dict[str, Any]) -> None:
     token_count = budget.get("token_count")
     if not isinstance(token_count, int) or isinstance(token_count, bool) or token_count < 1:
         raise ValueError("manifest.budget.token_count must be a positive integer")
-    if budget.get("tokenizer") not in _MANIFEST_TOKENIZERS:
+    tokenizer = budget.get("tokenizer")
+    if not isinstance(tokenizer, str) or tokenizer not in _MANIFEST_TOKENIZERS:
         raise ValueError("manifest.budget.tokenizer must be a supported tokenizer")
     if not isinstance(data["signature"].get("signed_fields"), list):
         raise ValueError("manifest.signature.signed_fields must be an array")
@@ -544,8 +546,15 @@ class BundleBuilder:
             signed_fields.append("metadata")
 
         # Add signature placeholder for canonicalization
+        # The issuer key's tag selects the suite. An ``ed25519+mldsa65:`` key
+        # declares the Ed25519+ML-DSA-65 hybrid suite, and ``sign_manifest`` must
+        # then return a hybrid signature; every other key keeps ``ed25519``.
         manifest_dict["signature"] = {
-            "algorithm": "ed25519",
+            "algorithm": (
+                HYBRID_ALGORITHM
+                if self.issuer_public_key.lower().startswith(f"{HYBRID_PREFIX}:")
+                else "ed25519"
+            ),
             "value": "",
             "signed_fields": signed_fields,
         }

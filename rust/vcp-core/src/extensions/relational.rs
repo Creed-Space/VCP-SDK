@@ -182,7 +182,9 @@ impl AISelfModel {
             }
         }
         for (name, dim) in &self.custom_dimensions {
-            result.insert(name.clone(), dim);
+            if !named.iter().any(|(core_name, _)| *core_name == name.as_str()) {
+                result.insert(name.clone(), dim);
+            }
         }
         result
     }
@@ -329,6 +331,47 @@ mod tests {
         assert_eq!(all.len(), 2);
         assert!(all.contains_key("valence"));
         assert!(all.contains_key("flow"));
+    }
+
+    #[test]
+    fn test_ai_self_model_get_all_dimensions_reserves_core_names() {
+        let core_names = [
+            "valence", "task_fit", "friction", "uncertainty", "groundedness", "presence", "depth",
+        ];
+        let core = DimensionReport::new(7.0, false);
+        let custom_report = DimensionReport::new(3.0, true);
+        let mut custom = HashMap::new();
+        for name in core_names {
+            custom.insert(name.to_string(), custom_report.clone());
+        }
+        custom.insert("flow".to_string(), custom_report.clone());
+        let model = AISelfModel {
+            valence: Some(core.clone()),
+            task_fit: Some(core.clone()),
+            friction: Some(core.clone()),
+            uncertainty: Some(core.clone()),
+            groundedness: Some(core.clone()),
+            presence: Some(core.clone()),
+            depth: Some(core.clone()),
+            custom_dimensions: custom.clone(),
+            ..Default::default()
+        };
+        let all = model.get_all_dimensions();
+        assert_eq!(all.len(), 8);
+        for name in core_names {
+            assert_eq!(all.get(name), Some(&&core));
+        }
+        assert_eq!(all.get("flow"), Some(&&custom_report));
+        assert_eq!(model.custom_dimensions, custom);
+
+        let absent_core = AISelfModel {
+            custom_dimensions: custom.clone(),
+            ..Default::default()
+        };
+        let all = absent_core.get_all_dimensions();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all.get("flow"), Some(&&custom_report));
+        assert_eq!(absent_core.custom_dimensions, custom);
     }
 
     #[test]

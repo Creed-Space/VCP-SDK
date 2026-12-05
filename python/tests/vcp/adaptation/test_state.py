@@ -206,6 +206,33 @@ class TestStateTracker:
         assert tracker.current is not None
         assert tracker.current.get(Dimension.TIME) == ["morning"]
 
+    @pytest.mark.parametrize("via_handler", [False, True])
+    def test_transition_mutation_does_not_change_retained_state(self, tracker, via_handler):
+        def mutate(transition):
+            transition.previous.dimensions[Dimension.TIME].append("changed-previous")
+            transition.current.dimensions[Dimension.TIME].append("changed-current")
+
+        if via_handler:
+            tracker.register_handler(TransitionSeverity.MINOR, mutate)
+        tracker.record(VCPContext(dimensions={Dimension.TIME: ["morning"]}))
+        transition = tracker.record(VCPContext(dimensions={Dimension.TIME: ["evening"]}))
+        assert transition is not None
+        if not via_handler:
+            mutate(transition)
+        assert tracker.current.get(Dimension.TIME) == ["evening"]
+        assert [context.get(Dimension.TIME) for _, context in tracker.history] == [
+            ["morning"],
+            ["evening"],
+        ]
+        found = tracker.find_transitions()
+        assert len(found) == 1
+        mutate(found[0])
+        assert tracker.current.get(Dimension.TIME) == ["evening"]
+        assert [context.get(Dimension.TIME) for _, context in tracker.history] == [
+            ["morning"],
+            ["evening"],
+        ]
+
     def test_bounded_concurrent_records_preserve_history_limit(self):
         tracker = StateTracker(max_history=16)
         contexts = [VCPContext(dimensions={Dimension.TIME: [f"value-{i}"]}) for i in range(64)]

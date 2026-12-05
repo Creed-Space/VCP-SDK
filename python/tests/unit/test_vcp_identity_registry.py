@@ -410,7 +410,7 @@ class TestPrefixTree:
         auth_no_access = AuthorizationContext()
         entries, redacted = tree.find_prefix(("user", "alice"), auth_no_access)
         assert len(entries) == 0
-        assert redacted == 1
+        assert redacted == 0
 
         # With ownership
         auth_owner = AuthorizationContext(owned_prefixes={"user.alice"})
@@ -953,11 +953,11 @@ class TestConvenienceFunctions:
 
 
 class TestVersionMatching:
-    """Tests for version-aware token resolution."""
+    """Tests for canonical last-registration-wins token resolution."""
 
     def test_find_exact_with_version(self) -> None:
-        """Test that version is considered in exact lookups."""
-        from vcp.identity.registry import LocalRegistry
+        """All query paths return exactly the latest canonical registration."""
+        from vcp.identity.registry import AuthorizationContext, LocalRegistry
         from vcp.identity.token import Token
 
         registry = LocalRegistry()
@@ -966,14 +966,53 @@ class TestVersionMatching:
 
         registry.register(token_v1)
         registry.register(token_v2)
+        latest = registry.register(token_v2)
 
-        # Both should be resolvable
-        entry_v1 = registry.resolve(token_v1)
-        entry_v2 = registry.resolve(token_v2)
+        assert registry.resolve(token_v2) is latest
+        assert latest.token is token_v2
+        assert registry.resolve(token_v1) is latest
+        assert len(registry._entries) == 1
+        assert len(registry._bloom) == 1
+        assert registry._tree.find_exact(token_v1) is latest
+        for pattern in (
+            "family.safe.guide@1.0.0",
+            "family.**",
+            "**.guide",
+            "family.*.guide",
+        ):
+            result = registry.find(pattern, AuthorizationContext())
+            assert result.tokens == [token_v2]
+            assert result.tokens[0] is token_v2
+            assert result.total_count == 1
+            assert result.redacted_count == 0
+            assert not result.has_more
 
-        # Note: Current implementation uses canonical (no version) as key
-        # So these might resolve to the same entry
-        assert entry_v1 is not None or entry_v2 is not None
+    def test_replacement_uses_latest_privacy_and_owner(self) -> None:
+        """A public copy cannot survive replacement by a restricted entry."""
+        from vcp.identity.registry import AuthorizationContext, LocalRegistry, PrivacyTier
+        from vcp.identity.token import Token
+
+        for tier, redacted_count in (
+            (PrivacyTier.PERSONAL, 0),
+            (PrivacyTier.PSEUDONYMOUS, 0),
+            (PrivacyTier.ORGANIZATIONAL, 1),
+        ):
+            registry = LocalRegistry()
+            old = Token.parse("company.acme.guide@1.0.0")
+            new = Token.parse("company.acme.guide@2.0.0")
+            registry.register(old, owner_id="alice")
+            latest = registry.register(new, privacy_tier=tier, owner_id="bob")
+
+            assert registry.resolve(old) is latest
+            for pattern in ("company.**", "**.guide", "company.*.guide"):
+                denied = registry.find(pattern, AuthorizationContext(requester_id="alice"))
+                assert denied.tokens == []
+                assert denied.redacted_count == redacted_count
+                assert denied.total_count == redacted_count
+                allowed = registry.find(pattern, AuthorizationContext(requester_id="bob"))
+                assert allowed.tokens == [new]
+                assert allowed.total_count == 1
+                assert allowed.redacted_count == 0
 
 
 # ====================================================================================
@@ -1009,8 +1048,8 @@ class TestEdgeCases:
         assert len(result.tokens) == 0
         assert result.total_count == 0
 
-    def test_privacy_tier_inheritance(self) -> None:
-        """Test that child nodes inherit stricter privacy tiers."""
+    def test_mixed_privacy_preserves_public_siblings(self) -> None:
+        """Private children neither hide public siblings nor expose their existence."""
         from vcp.identity.registry import (
             AuthorizationContext,
             LocalRegistry,
@@ -1037,7 +1076,7 @@ class TestEdgeCases:
 
         # Should only get public entries
         assert len(result.tokens) == 1
-        assert result.redacted_count == 1
+        assert result.redacted_count == 0
 
     def test_max_history_entries(self) -> None:
         """Test that prefix queries respect max_results."""

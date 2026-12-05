@@ -36,6 +36,11 @@ unicode-normalization = "0.1"
 url = "2"
 
 [target.'cfg(not(all(target_arch = "wasm32", target_os = "unknown")))'.dependencies]
+# ML-DSA-65 (FIPS 204) for the Ed25519+ML-DSA-65 hybrid signature suite. The
+# version and feature set match the copy rustls already locks, so no new crate
+# enters the build. AWS-LC does not build for wasm32-unknown-unknown; on that
+# target hybrid verification fails closed (see `pq`).
+aws-lc-rs = { version = "1.18", default-features = false, features = ["aws-lc-sys"] }
 reqwest = { version = "=0.13.4", default-features = false, features = ["blocking", "rustls"] }
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]

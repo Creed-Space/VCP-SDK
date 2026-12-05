@@ -1,0 +1,538 @@
+{
+  "profile": "checked-context-structural-v1",
+  "valid": [
+    {
+      "id": "empty",
+      "input": {},
+      "wire": "",
+      "normalized": {
+        "situational": {},
+        "personal": {}
+      }
+    },
+    {
+      "id": "known-multitag",
+      "input": {
+        "situational": {
+          "time": [
+            "🌅",
+            "🌙"
+          ]
+        }
+      },
+      "wire": "⏰🌅🌙",
+      "normalized": {
+        "situational": {
+          "time": [
+            "🌅",
+            "🌙"
+          ]
+        },
+        "personal": {}
+      }
+    },
+    {
+      "id": "opaque-single",
+      "input": {
+        "situational": {
+          "space": [
+            "custom_office"
+          ]
+        }
+      },
+      "wire": "📍custom_office",
+      "normalized": {
+        "situational": {
+          "space": [
+            "custom_office"
+          ]
+        },
+        "personal": {}
+      }
+    },
+    {
+      "id": "dimension-marker-as-value",
+      "input": {
+        "situational": {
+          "company": [
+            "👥"
+          ],
+          "culture": [
+            "🎩"
+          ]
+        }
+      },
+      "wire": "👥👥|🌍🎩",
+      "normalized": {
+        "situational": {
+          "company": [
+            "👥"
+          ],
+          "culture": [
+            "🎩"
+          ]
+        },
+        "personal": {}
+      }
+    },
+    {
+      "id": "zwj",
+      "input": {
+        "situational": {
+          "company": [
+            "👨‍👩‍👧"
+          ]
+        }
+      },
+      "wire": "👥👨‍👩‍👧",
+      "normalized": {
+        "situational": {
+          "company": [
+            "👨‍👩‍👧"
+          ]
+        },
+        "personal": {}
+      }
+    },
+    {
+      "id": "relationship-open-compound",
+      "input": {
+        "situational": {
+          "relationship": [
+            "family:caregiving"
+          ]
+        }
+      },
+      "wire": "🪢family:caregiving",
+      "normalized": {
+        "situational": {
+          "relationship": [
+            "family:caregiving"
+          ]
+        },
+        "personal": {}
+      }
+    },
+    {
+      "id": "personal-unspecified",
+      "input": {
+        "personal": {
+          "cognitive_state": {
+            "value": "focused",
+            "intensity": null
+          },
+          "emotional_tone": {
+            "value": "calm",
+            "intensity": 5
+          }
+        }
+      },
+      "wire": "‖🧠focused|💭calm:5",
+      "normalized": {
+        "situational": {},
+        "personal": {
+          "cognitive_state": {
+            "value": "focused"
+          },
+          "emotional_tone": {
+            "value": "calm",
+            "intensity": 5
+          }
+        }
+      }
+    },
+    {
+      "id": "all18",
+      "input": {
+        "situational": {
+          "time": [
+            "custom"
+          ],
+          "space": [
+            "custom"
+          ],
+          "company": [
+            "custom"
+          ],
+          "culture": [
+            "custom"
+          ],
+          "occasion": [
+            "custom"
+          ],
+          "environment": [
+            "custom"
+          ],
+          "agency": [
+            "custom"
+          ],
+          "constraints": [
+            "custom"
+          ],
+          "system_context": [
+            "custom"
+          ],
+          "embodiment": [
+            "custom"
+          ],
+          "proximity": [
+            "custom"
+          ],
+          "relationship": [
+            "a:b"
+          ],
+          "formality": [
+            "custom"
+          ]
+        },
+        "personal": {
+          "cognitive_state": {
+            "value": "neutral",
+            "intensity": 1
+          },
+          "emotional_tone": {
+            "value": "neutral",
+            "intensity": 1
+          },
+          "energy_level": {
+            "value": "neutral",
+            "intensity": 1
+          },
+          "perceived_urgency": {
+            "value": "neutral",
+            "intensity": 1
+          },
+          "body_signals": {
+            "value": "neutral",
+            "intensity": 1
+          }
+        }
+      },
+      "wire": "⏰custom|📍custom|👥custom|🌍custom|🎭custom|🌡️custom|🔷custom|🔶custom|📡custom|🧍custom|↔️custom|🪢a:b|🎩custom‖🧠neutral:1|💭neutral:1|🔋neutral:1|⚡neutral:1|🩺neutral:1",
+      "normalized": {
+        "situational": {
+          "time": [
+            "custom"
+          ],
+          "space": [
+            "custom"
+          ],
+          "company": [
+            "custom"
+          ],
+          "culture": [
+            "custom"
+          ],
+          "occasion": [
+            "custom"
+          ],
+          "environment": [
+            "custom"
+          ],
+          "agency": [
+            "custom"
+          ],
+          "constraints": [
+            "custom"
+          ],
+          "system_context": [
+            "custom"
+          ],
+          "embodiment": [
+            "custom"
+          ],
+          "proximity": [
+            "custom"
+          ],
+          "relationship": [
+            "a:b"
+          ],
+          "formality": [
+            "custom"
+          ]
+        },
+        "personal": {
+          "cognitive_state": {
+            "value": "neutral",
+            "intensity": 1
+          },
+          "emotional_tone": {
+            "value": "neutral",
+            "intensity": 1
+          },
+          "energy_level": {
+            "value": "neutral",
+            "intensity": 1
+          },
+          "perceived_urgency": {
+            "value": "neutral",
+            "intensity": 1
+          },
+          "body_signals": {
+            "value": "neutral",
+            "intensity": 1
+          }
+        }
+      }
+    },
+    {
+      "id": "integral-json-number",
+      "input": {
+        "personal": {
+          "cognitive_state": {
+            "value": "focused",
+            "intensity": 1.0
+          }
+        }
+      },
+      "wire": "‖🧠focused:1",
+      "normalized": {
+        "situational": {},
+        "personal": {
+          "cognitive_state": {
+            "value": "focused",
+            "intensity": 1
+          }
+        }
+      }
+    },
+    {
+      "id": "empty-relationship-is-absence",
+      "input": {
+        "situational": {
+          "relationship": []
+        }
+      },
+      "wire": "",
+      "normalized": {
+        "situational": {},
+        "personal": {}
+      }
+    }
+  ],
+  "valid_wire": [
+    {
+      "id": "marker-aliases",
+      "wire": "↔custom|🌡custom",
+      "canonical_wire": "🌡️custom|↔️custom",
+      "normalized": {
+        "situational": {
+          "environment": [
+            "custom"
+          ],
+          "proximity": [
+            "custom"
+          ]
+        },
+        "personal": {}
+      }
+    },
+    {
+      "id": "arbitrary-order",
+      "wire": "🌍🎩|👥👥",
+      "canonical_wire": "👥👥|🌍🎩",
+      "normalized": {
+        "situational": {
+          "company": [
+            "👥"
+          ],
+          "culture": [
+            "🎩"
+          ]
+        },
+        "personal": {}
+      }
+    }
+  ],
+  "invalid_wire": [
+    "|⏰🌅",
+    "⏰🌅|",
+    "⏰🌅||📍🏡",
+    "⏰",
+    "⏰🌅|⏰🌙",
+    "🌡cold|🌡️hot",
+    "↔near|↔️far",
+    "⏰🌅‖",
+    "‖",
+    "‖‖🧠focused",
+    "🧠focused",
+    "‖⏰🌅",
+    "❓custom",
+    "‖🧠focused:0",
+    "‖🧠focused:6",
+    "‖🧠focused:+4",
+    "‖🧠focused:04",
+    "‖🧠focused:4x",
+    "‖🧠focused:٤",
+    "‖🧠",
+    "🪢family",
+    "🪢:social",
+    "🪢family:",
+    "🪢a:b:c",
+    "📍has space",
+    "📍has\nnewline"
+  ],
+  "invalid_objects": [
+    null,
+    [],
+    {
+      "unknown": {}
+    },
+    {
+      "situational": null
+    },
+    {
+      "situational": []
+    },
+    {
+      "situational": {
+        "unknown": [
+          "x"
+        ]
+      }
+    },
+    {
+      "situational": {
+        "time": "🌅"
+      }
+    },
+    {
+      "situational": {
+        "time": [
+          1
+        ]
+      }
+    },
+    {
+      "situational": {
+        "time": [
+          ""
+        ]
+      }
+    },
+    {
+      "situational": {
+        "time": [
+          "custom",
+          "other"
+        ]
+      }
+    },
+    {
+      "situational": {
+        "time": [
+          "x|y"
+        ]
+      }
+    },
+    {
+      "situational": {
+        "time": [
+          "x‖y"
+        ]
+      }
+    },
+    {
+      "situational": {
+        "relationship": [
+          "a:b",
+          "c:d"
+        ]
+      }
+    },
+    {
+      "situational": {
+        "relationship": [
+          "family"
+        ]
+      }
+    },
+    {
+      "personal": null
+    },
+    {
+      "personal": {
+        "unknown": {
+          "value": "focused"
+        }
+      }
+    },
+    {
+      "personal": {
+        "cognitive_state": "focused"
+      }
+    },
+    {
+      "personal": {
+        "cognitive_state": {
+          "value": "focused",
+          "extra": 1
+        }
+      }
+    },
+    {
+      "personal": {
+        "cognitive_state": {
+          "value": "Focused"
+        }
+      }
+    },
+    {
+      "personal": {
+        "cognitive_state": {
+          "value": "focused:4"
+        }
+      }
+    },
+    {
+      "personal": {
+        "cognitive_state": {
+          "value": "focused",
+          "intensity": true
+        }
+      }
+    },
+    {
+      "personal": {
+        "cognitive_state": {
+          "value": "focused",
+          "intensity": 1.5
+        }
+      }
+    },
+    {
+      "personal": {
+        "cognitive_state": {
+          "value": "focused",
+          "intensity": "4"
+        }
+      }
+    },
+    {
+      "personal": {
+        "cognitive_state": {
+          "value": "focused",
+          "intensity": 0
+        }
+      }
+    },
+    {
+      "personal": {
+        "cognitive_state": {
+          "value": "focused",
+          "intensity": 6
+        }
+      }
+    }
+  ],
+  "generated_boundary_cases": [
+    {
+      "id": "alias-expansion-exceeds-canonical-bound",
+      "wire_prefix": "⏰",
+      "repeated_input_token": "☀",
+      "repeat": 8191,
+      "expected": "reject",
+      "reason": "Input fits 8192 scalar limit, canonical alias expansion exceeds it."
+    }
+  ]
+}

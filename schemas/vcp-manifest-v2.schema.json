@@ -81,8 +81,17 @@
         },
         "public_key": {
           "type": "string",
-          "pattern": "^ed25519:[A-Za-z0-9+/]{43}=$",
-          "description": "Ed25519 public key (base64)",
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^ed25519:[A-Za-z0-9+/]{43}=$"
+            },
+            {
+              "type": "string",
+              "pattern": "^ed25519\\+mldsa65:[A-Za-z0-9+/]{2645}[AQgw]==$"
+            }
+          ],
+          "description": "Ed25519 public key (base64), or Ed25519+ML-DSA-65 hybrid public key (base64 of 1984 bytes) per the draft VCP v3.2 PQ signature amendment",
           "examples": ["ed25519:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="]
         },
         "key_id": {
@@ -356,8 +365,8 @@
       "properties": {
         "algorithm": {
           "type": "string",
-          "enum": ["ed25519", "ed448", "ed25519-multisig"],
-          "description": "Signature algorithm"
+          "enum": ["ed25519", "ed448", "ed25519-multisig", "Ed25519+ML-DSA-65"],
+          "description": "Signature algorithm; Ed25519+ML-DSA-65 per the draft VCP v3.2 PQ signature amendment"
         },
         "value": {
           "type": "string",

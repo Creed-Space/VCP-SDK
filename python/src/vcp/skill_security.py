@@ -3,6 +3,18 @@ VCP Skill Security Module
 
 Signs skill directories with VCP/T manifests and verifies their provenance.
 Thin wrapper around existing VCP cryptographic primitives.
+
+The signed ``skill.content_hash_scheme`` is ``vcp-skill-files-v1``. Its hash
+input is RFC 8785 JSON with that scheme and an ordered ``files`` array of
+``{path, sha256}`` records. Paths are exact relative POSIX paths; each digest
+hashes that file's independently canonicalized content. The outer JSON is
+never passed through content normalization. This binds paths to canonical
+content, preserving the existing intentional content-normalization rules.
+
+Legacy or unknown schemes fail in both verification modes. Preserve the
+original directory and manifest; review a separate copy, retain its legacy
+manifest under a separate non-Markdown name, then sign that reviewed copy.
+Signing never silently replaces a legacy manifest.
 """
 
 from __future__ import annotations
@@ -20,6 +32,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+import rfc8785
 import yaml
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import (
@@ -33,6 +46,16 @@ from .canonicalize import (
     parse_json_strict,
     parse_rfc3339_utc,
 )
+from .pq import (
+    HYBRID_ALGORITHM,
+    HybridUnavailableError,
+    decode_hybrid_public_key,
+    hybrid_public_key,
+    is_hybrid_algorithm,
+    load_mldsa65_seed,
+    sign_hybrid,
+    verify_hybrid,
+)
 from .trust import TrustConfig
 
 MAX_SKILL_MARKDOWN_FILES = 256
@@ -41,6 +64,7 @@ MAX_SKILL_TOTAL_BYTES = 4_194_304
 MAX_SKILL_MANIFEST_BYTES = 65_536
 SIGNED_SKILL_FIELDS = ("vcp_version", "type", "skill", "issuer", "timestamps")
 MAX_SKILL_VALIDITY = timedelta(days=90)
+SKILL_CONTENT_HASH_SCHEME = "vcp-skill-files-v1"
 
 # ---------------------------------------------------------------------------
 # Frontmatter parsing
@@ -127,11 +151,20 @@ def _skill_markdown_files(skill_dir: Path) -> list[Path]:
     return sorted(files, key=lambda path: path.relative_to(root).as_posix())
 
 
+def _read_bounded_utf8(path: Path, max_bytes: int) -> str:
+    """Read within an existing byte cap, preserving universal newline handling."""
+    with path.open("rb") as stream:
+        raw = stream.read(max_bytes + 1)
+    if len(raw) > max_bytes:
+        raise ValueError(f"File exceeds {max_bytes} bytes: {path}")
+    return raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+
+
 def compute_skill_hash(skill_dir: Path) -> str:
     """Compute a deterministic SHA-256 hash over all ``.md`` files in a skill directory.
 
-    Files are sorted by their path relative to *skill_dir* and concatenated
-    with deterministic separators before canonicalization and hashing.
+    The versioned RFC 8785 envelope binds sorted relative paths to individual
+    canonical-content digests. Content normalization never touches paths.
 
     Args:
         skill_dir: Root directory of the skill.
@@ -146,14 +179,23 @@ def compute_skill_hash(skill_dir: Path) -> str:
     skill_dir = skill_dir.resolve(strict=True)
     md_files = _skill_markdown_files(skill_dir)
 
-    parts: list[str] = []
+    records: list[dict[str, str]] = []
+    total_bytes = 0
     for md_file in md_files:
         rel = md_file.relative_to(skill_dir).as_posix()
-        file_content = md_file.read_text(encoding="utf-8")
-        parts.append(f"=== {rel} ===\n{file_content}\n")
+        with md_file.open("rb") as stream:
+            raw = stream.read(MAX_SKILL_FILE_BYTES + 1)
+        if len(raw) > MAX_SKILL_FILE_BYTES:
+            raise ValueError(f"Skill file exceeds {MAX_SKILL_FILE_BYTES} bytes: {md_file}")
+        total_bytes += len(raw)
+        if total_bytes > MAX_SKILL_TOTAL_BYTES:
+            raise ValueError(f"Skill Markdown exceeds {MAX_SKILL_TOTAL_BYTES} total bytes")
+        file_content = raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+        records.append(
+            {"path": rel, "sha256": hashlib.sha256(canonicalize_content(file_content)).hexdigest()}
+        )
 
-    combined = "\n".join(parts)
-    canonical = canonicalize_content(combined)
+    canonical = rfc8785.dumps({"scheme": SKILL_CONTENT_HASH_SCHEME, "files": records})
     digest = hashlib.sha256(canonical).hexdigest()
     return f"sha256:{digest}"
 
@@ -234,6 +276,8 @@ def sign_skill(
     key_path: Path,
     issuer: str = "creed.space",
     expires_days: int = 90,
+    *,
+    mldsa_seed_path: Path | None = None,
 ) -> dict[str, Any]:
     """Sign a skill directory and write ``manifest.json``.
 
@@ -246,6 +290,11 @@ def sign_skill(
         key_path: Path to a PEM-encoded Ed25519 private key.
         issuer: Issuer identifier (default ``"creed.space"``).
         expires_days: Days until the manifest expires (default 90).
+        mldsa_seed_path: Optional file holding a 32-byte ML-DSA-65 seed (raw or
+            64 hex characters). When given, the manifest is signed with the
+            ``Ed25519+ML-DSA-65`` hybrid suite under a new key id derived from
+            the 1984-byte hybrid public key. When omitted, output is unchanged
+            Ed25519.
 
     Returns:
         The manifest as a dict (also written to disk).
@@ -260,13 +309,32 @@ def sign_skill(
     if not isinstance(issuer, str) or not issuer.strip():
         raise ValueError("issuer must be a non-empty string")
     skill_dir = skill_dir.resolve(strict=True)
+    manifest_path = skill_dir / "manifest.json"
+    if manifest_path.is_symlink():
+        raise ValueError("manifest.json must not be a symbolic link")
+    if manifest_path.exists():
+        if not manifest_path.is_file() or manifest_path.stat().st_size > MAX_SKILL_MANIFEST_BYTES:
+            raise ValueError("existing manifest.json must be a bounded regular file")
+        previous = parse_json_strict(_read_bounded_utf8(manifest_path, MAX_SKILL_MANIFEST_BYTES))
+        if (
+            not isinstance(previous, dict)
+            or not isinstance(previous.get("skill"), dict)
+            or previous["skill"].get("content_hash_scheme") != SKILL_CONTENT_HASH_SCHEME
+        ):
+            raise ValueError(
+                "preserve the legacy manifest and review a separate copy before signing"
+            )
+
+    # Check Markdown file type, link, count and size bounds before parsing metadata.
+    content_hash = compute_skill_hash(skill_dir)
 
     # -- Parse SKILL.md frontmatter for metadata --------------------------
     skill_md = skill_dir / "SKILL.md"
     if not skill_md.is_file():
         raise FileNotFoundError(f"SKILL.md not found in {skill_dir}")
 
-    frontmatter = _parse_frontmatter(skill_md.read_text(encoding="utf-8"))
+    metadata_text = _read_bounded_utf8(skill_md, MAX_SKILL_FILE_BYTES)
+    frontmatter = _parse_frontmatter(metadata_text)
     skill_name = frontmatter.get("name", skill_dir.name)
     skill_version = frontmatter.get("version", "0.1.0")
     if not isinstance(skill_name, str) or not skill_name.strip():
@@ -276,12 +344,19 @@ def sign_skill(
     skill_version = str(skill_version)
 
     # -- Content hash -----------------------------------------------------
-    content_hash = compute_skill_hash(skill_dir)
     files = _list_skill_files(skill_dir)
 
     # -- Load signing key -------------------------------------------------
     private_key = _load_private_key(key_path)
-    key_id = _derive_key_id(private_key)
+    mldsa_seed: bytes | None = None
+    if mldsa_seed_path is not None:
+        if not mldsa_seed_path.is_file():
+            raise FileNotFoundError(f"ML-DSA-65 seed not found: {mldsa_seed_path}")
+        mldsa_seed = load_mldsa65_seed(mldsa_seed_path.read_bytes())
+        # A hybrid key is a new key with its own id, never the Ed25519 key id.
+        key_id = hashlib.sha256(hybrid_public_key(private_key, mldsa_seed)).hexdigest()[:16]
+    else:
+        key_id = _derive_key_id(private_key)
 
     # -- Build manifest (without signature value) -------------------------
     now = datetime.now(tz=timezone.utc)
@@ -292,6 +367,7 @@ def sign_skill(
             "name": skill_name,
             "version": skill_version,
             "content_hash": content_hash,
+            "content_hash_scheme": SKILL_CONTENT_HASH_SCHEME,
             "files": files,
         },
         "issuer": {
@@ -305,7 +381,7 @@ def sign_skill(
             "jti": str(uuid.uuid4()),
         },
         "signature": {
-            "algorithm": "ed25519",
+            "algorithm": "ed25519" if mldsa_seed is None else HYBRID_ALGORITHM,
             "value": "",
             "signed_fields": list(SIGNED_SKILL_FIELDS),
         },
@@ -313,7 +389,10 @@ def sign_skill(
 
     # -- Canonicalize and sign --------------------------------------------
     canonical = canonicalize_manifest(manifest)
-    raw_sig = private_key.sign(canonical)
+    if mldsa_seed is None:
+        raw_sig = private_key.sign(canonical)
+    else:
+        raw_sig = sign_hybrid(private_key, mldsa_seed, canonical)
     sig_b64 = base64.b64encode(raw_sig).decode("ascii")
     manifest["signature"]["value"] = f"base64:{sig_b64}"
 
@@ -355,6 +434,7 @@ def verify_skill(
     trust_config: TrustConfig | None = None,
     *,
     allow_structural_only: bool = False,
+    require_pq: bool = False,
 ) -> tuple[bool, str]:
     """Verify a signed skill directory.
 
@@ -367,6 +447,8 @@ def verify_skill(
         trust_config: Trust configuration for cryptographic verification.
         allow_structural_only: Explicitly allow hash and structure checks
             without establishing signer trust.
+        require_pq: Reject an Ed25519-only issuer anchor; only an
+            ``Ed25519+ML-DSA-65`` hybrid anchor can then verify.
 
     Returns:
         A ``(valid, reason)`` tuple.  *valid* is ``True`` when all checks
@@ -390,7 +472,7 @@ def verify_skill(
         return False, f"Could not inspect manifest.json: {exc}"
 
     try:
-        parsed_manifest = parse_json_strict(manifest_path.read_text(encoding="utf-8"))
+        parsed_manifest = parse_json_strict(_read_bounded_utf8(manifest_path, MAX_SKILL_MANIFEST_BYTES))
     except (ValueError, OSError, UnicodeError) as exc:
         return False, f"Failed to parse manifest.json: {exc}"
     if not isinstance(parsed_manifest, dict):
@@ -406,6 +488,14 @@ def verify_skill(
         return False, f"Expected type 'skill', got '{manifest.get('type')}'"
     if manifest.get("vcp_version") != "2.0":
         return False, "Invalid vcp_version (expected '2.0')"
+    skill = manifest.get("skill")
+    if not isinstance(skill, dict):
+        return False, "Invalid skill object"
+    if skill.get("content_hash_scheme") != SKILL_CONTENT_HASH_SCHEME:
+        return (
+            False,
+            "Unsupported or legacy skill hash scheme; preserve, review, and re-sign a copy",
+        )
 
     # -- Content hash verification ----------------------------------------
     try:
@@ -414,9 +504,6 @@ def verify_skill(
     except (FileNotFoundError, OSError, ValueError, UnicodeError) as exc:
         return False, f"Content hash computation failed: {exc}"
 
-    skill = manifest.get("skill")
-    if not isinstance(skill, dict):
-        return False, "Invalid skill object"
     if not isinstance(skill.get("name"), str) or not skill["name"].strip():
         return False, "Invalid skill name"
     if not isinstance(skill.get("version"), str) or not skill["version"].strip():
@@ -466,8 +553,9 @@ def verify_skill(
     signature = manifest.get("signature")
     if not isinstance(signature, dict):
         return False, "Invalid signature object"
-    if signature.get("algorithm") != "ed25519":
-        return False, "Invalid signature algorithm (expected ed25519)"
+    declared_algorithm = signature.get("algorithm")
+    if declared_algorithm != "ed25519" and not is_hybrid_algorithm(declared_algorithm):
+        return False, f"Invalid signature algorithm (expected ed25519 or {HYBRID_ALGORITHM})"
     declared_fields = signature.get("signed_fields")
     expected_fields = set(manifest) - {"signature"}
     if (
@@ -480,6 +568,10 @@ def verify_skill(
 
     if trust_config is None and not allow_structural_only:
         return False, "Trust configuration is required (or explicitly allow structural-only checks)"
+    if trust_config is None and require_pq:
+        # Structural-only checks verify no signature, so they cannot show that a
+        # hybrid issuer key signed the skill.
+        return False, f"Post-quantum policy requires a trusted {HYBRID_ALGORITHM} issuer key"
 
     if trust_config is not None:
         issuer = manifest.get("issuer")
@@ -496,15 +588,26 @@ def verify_skill(
         if anchor is None:
             return False, f"Untrusted issuer: {issuer_id} (key_id={key_id})"
 
+        # The anchor's algorithm selects the verifier; the manifest must declare
+        # the same suite (a hybrid anchor accepts only hybrid signatures).
+        anchor_hybrid = is_hybrid_algorithm(anchor.algorithm)
+        if anchor_hybrid != is_hybrid_algorithm(declared_algorithm):
+            return False, "Signature algorithm does not match the trusted issuer key"
+        if require_pq and not anchor_hybrid:
+            return False, f"Post-quantum policy requires a {HYBRID_ALGORITHM} issuer key"
         # Decode the anchor's public key
+        hybrid_key_bytes = b""
         try:
-            if anchor.algorithm.lower() != "ed25519":
-                return False, "Trusted issuer key must use ed25519"
-            pub_value = anchor.public_key.removeprefix("base64:").removeprefix("ed25519:")
-            pub_bytes = base64.b64decode(pub_value, validate=True)
-            if len(pub_bytes) != 32:
-                return False, "Issuer public key must be 32 bytes"
-            public_key = Ed25519PublicKey.from_public_bytes(pub_bytes)
+            if anchor_hybrid:
+                hybrid_key_bytes = decode_hybrid_public_key(anchor.public_key)
+            else:
+                if anchor.algorithm.lower() != "ed25519":
+                    return False, "Trusted issuer key must use ed25519"
+                pub_value = anchor.public_key.removeprefix("base64:").removeprefix("ed25519:")
+                pub_bytes = base64.b64decode(pub_value, validate=True)
+                if len(pub_bytes) != 32:
+                    return False, "Issuer public key must be 32 bytes"
+                public_key = Ed25519PublicKey.from_public_bytes(pub_bytes)
         except Exception as exc:
             return False, f"Failed to load issuer public key: {exc}"
 
@@ -515,7 +618,10 @@ def verify_skill(
 
         try:
             sig_bytes = base64.b64decode(sig_value[7:], validate=True)
-            if len(sig_bytes) != 64:
+            if anchor_hybrid:
+                if len(sig_bytes) != 3373:
+                    return False, f"{HYBRID_ALGORITHM} signature must be 3373 bytes"
+            elif len(sig_bytes) != 64:
                 return False, "Ed25519 signature must be 64 bytes"
         except Exception as exc:
             return False, f"Failed to decode signature: {exc}"
@@ -523,7 +629,11 @@ def verify_skill(
         # Canonicalize manifest (excludes signature) and verify
         try:
             canonical = canonicalize_manifest(manifest)
-            public_key.verify(sig_bytes, canonical)
+            if anchor_hybrid:
+                if not verify_hybrid(hybrid_key_bytes, canonical, sig_bytes):
+                    return False, "Invalid signature"
+            else:
+                public_key.verify(sig_bytes, canonical)
         except Exception:
             return False, "Invalid signature"
 
@@ -573,6 +683,12 @@ def main(argv: list[str] | None = None) -> int:
         help="Issuer identifier (default: creed.space)",
     )
     sign_parser.add_argument(
+        "--mldsa-seed",
+        type=Path,
+        default=None,
+        help="Optional ML-DSA-65 seed file; signs with the Ed25519+ML-DSA-65 hybrid suite",
+    )
+    sign_parser.add_argument(
         "--expires",
         type=int,
         default=90,
@@ -594,6 +710,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Explicitly skip issuer trust and signature verification",
     )
+    verify_parser.add_argument(
+        "--require-pq",
+        action="store_true",
+        help="Reject Ed25519-only issuer keys (require Ed25519+ML-DSA-65)",
+    )
 
     args = parser.parse_args(argv)
 
@@ -604,13 +725,14 @@ def main(argv: list[str] | None = None) -> int:
                 key_path=args.key,
                 issuer=args.issuer,
                 expires_days=args.expires,
+                mldsa_seed_path=args.mldsa_seed,
             )
             skill_name = manifest.get("skill", {}).get("name", "unknown")
             issuer_id = manifest.get("issuer", {}).get("id", "unknown")
             exp = manifest.get("timestamps", {}).get("exp", "unknown")
             print(f"Signed: {skill_name} by {issuer_id} (expires {exp})")
             return 0
-        except (FileNotFoundError, ValueError, OSError) as exc:
+        except (FileNotFoundError, ValueError, OSError, HybridUnavailableError) as exc:
             print(f"FAILED: {exc}", file=sys.stderr)
             return 1
 
@@ -630,6 +752,7 @@ def main(argv: list[str] | None = None) -> int:
             skill_dir=args.skill_dir,
             trust_config=trust_cfg,
             allow_structural_only=args.structural_only,
+            require_pq=args.require_pq,
         )
         if valid:
             print(reason)

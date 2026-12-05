@@ -43,7 +43,7 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
-          node-version: "22"
+          node-version: "22.23.4"
           cache: npm
           cache-dependency-path: webmcp/package-lock.json
 
@@ -61,7 +61,7 @@ jobs:
 
       - name: Install locked dependencies
         run: |
-          python -m pip install 'pip==26.2.1'
+          python -m pip install 'pip==26.2.2'
           python -m pip install --require-hashes --requirement python/requirements-dev.lock
           python -m pip install --no-deps --editable python
           npm ci --ignore-scripts --prefix webmcp

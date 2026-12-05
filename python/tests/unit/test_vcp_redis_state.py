@@ -98,15 +98,19 @@ class TestGetSyncRedisClient:
                 assert client is not None
                 mock_client.ping.assert_called_once()
 
-    def test_get_sync_redis_client_connection_failure(self) -> None:
+    def test_get_sync_redis_client_connection_failure(self, caplog: Any) -> None:
         """Test Redis client returns None on connection failure."""
+        secret = "dummy-redis-credential"
+        caplog.set_level("DEBUG", logger="vcp.adaptation.redis_state")
         with patch.dict("os.environ", {"REDIS_URL": "redis://localhost:6379/0"}):
-            with patch("redis.Redis.from_url", side_effect=ConnectionError("Connection refused")):
+            with patch("redis.Redis.from_url", side_effect=ConnectionError(secret)):
                 from vcp.adaptation.redis_state import get_sync_redis_client
 
                 client = get_sync_redis_client()
 
                 assert client is None
+                assert "Sync Redis unavailable" in caplog.text
+                assert secret not in caplog.text
 
     def test_get_sync_redis_client_ping_failure(self) -> None:
         """Test Redis client returns None when ping fails."""
@@ -280,18 +284,20 @@ class TestRedisStateTracker:
         # Note: Emergency detected by emoji values, not string "emergency"
         # The actual emoji would be needed for EMERGENCY severity
 
-    def test_record_handles_redis_write_error(self, tracker: Any, mock_redis: MagicMock) -> None:
+    def test_record_handles_redis_write_error(self, tracker: Any, mock_redis: MagicMock, caplog: Any) -> None:
         """Test recording handles Redis write errors gracefully."""
         from vcp.adaptation.context import Dimension, VCPContext
 
         mock_redis.get.return_value = None
-        mock_redis.setex.side_effect = Exception("Redis write failed")
+        mock_redis.setex.side_effect = Exception("dummy-redis-credential")
 
         context = VCPContext(dimensions={Dimension.TIME: ["morning"]})
         # Should not raise
         transition = tracker.record(context)
 
         assert transition is None  # First record
+        assert "VCP Redis write error during history update" in caplog.text
+        assert "dummy-redis-credential" not in caplog.text
 
     def test_record_trims_history(self, tracker: Any, mock_redis: MagicMock) -> None:
         """Test that history is trimmed to max_history."""
@@ -499,20 +505,24 @@ class TestRedisStateTracker:
 
         mock_redis.delete.assert_called_once_with(tracker._history_key)
 
-    def test_clear_handles_redis_error(self, tracker: Any, mock_redis: MagicMock) -> None:
+    def test_clear_handles_redis_error(self, tracker: Any, mock_redis: MagicMock, caplog: Any) -> None:
         """Test clear handles Redis errors gracefully."""
-        mock_redis.delete.side_effect = Exception("Redis delete failed")
+        mock_redis.delete.side_effect = Exception("dummy-redis-credential")
 
         # Should not raise
         tracker.clear()
+        assert "VCP Redis delete error" in caplog.text
+        assert "dummy-redis-credential" not in caplog.text
 
-    def test_get_history_handles_read_error(self, tracker: Any, mock_redis: MagicMock) -> None:
+    def test_get_history_handles_read_error(self, tracker: Any, mock_redis: MagicMock, caplog: Any) -> None:
         """Test _get_history handles read errors."""
-        mock_redis.get.side_effect = Exception("Redis read failed")
+        mock_redis.get.side_effect = Exception("dummy-redis-credential")
 
         history = tracker._get_history()
 
         assert history == []
+        assert "VCP Redis history read error" in caplog.text
+        assert "dummy-redis-credential" not in caplog.text
 
 
 # ====================================================================================
@@ -658,9 +668,8 @@ class TestHybridStateTracker:
     def test_hybrid_current_falls_back_to_memory(self, mock_redis: MagicMock) -> None:
         """Test current falls back to memory on Redis failure.
 
-        Note: The RedisStateTracker._get_history() method catches exceptions
-        and returns empty list, so for fallback to memory to occur, we need
-        to test when Redis tracker itself is not available.
+        This case covers no Redis tracker. Empty Redis history also falls back
+        to local memory, including after swallowed reads, expiry or remote clear.
         """
         from vcp.adaptation.context import Dimension, VCPContext
         from vcp.adaptation.redis_state import HybridStateTracker
@@ -703,8 +712,8 @@ class TestHybridStateTracker:
     def test_hybrid_history_count_falls_back_to_memory(self, mock_redis: MagicMock) -> None:
         """Test history_count uses memory tracker when Redis not available.
 
-        Note: The RedisStateTracker._get_history() method catches exceptions
-        and returns empty list rather than bubbling up, so we test with no Redis.
+        This case covers no Redis tracker. A zero Redis history count also
+        falls back to the local count, including after swallowed read errors.
         """
         from vcp.adaptation.context import Dimension, VCPContext
         from vcp.adaptation.redis_state import HybridStateTracker

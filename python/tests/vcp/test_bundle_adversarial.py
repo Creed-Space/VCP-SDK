@@ -45,3 +45,11 @@ def test_bundle_json_rejects_non_object_nonfinite_and_duplicate_keys(payload: st
 def test_bundle_from_json_preserves_valid_bundle() -> None:
     bundle = _bundle()
     assert Bundle.from_json(bundle.to_json()).to_dict() == bundle.to_dict()
+
+
+@pytest.mark.parametrize("tokenizer", [[], {}, None, True, 1, ["cl100k_base"]])
+def test_manifest_rejects_non_string_tokenizer_as_schema_error(tokenizer: object) -> None:
+    manifest = _bundle().manifest.to_dict()
+    manifest["budget"]["tokenizer"] = tokenizer
+    with pytest.raises(ValueError, match="manifest.budget.tokenizer"):
+        Manifest.from_dict(manifest)

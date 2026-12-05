@@ -174,7 +174,12 @@ class PlatformManifest:
 
 @dataclass
 class ConsentRecord:
-    """Explicit user consent for sharing specific named fields."""
+    """Field-level sharing grant selected by the host.
+
+    The host must bind this record to the correct authenticated owner and
+    recipient, and enforce expiry and revocation. This record contains field
+    lists only; it supplies no identity or consent-lifecycle enforcement.
+    """
 
     required_fields: list[str] = field(default_factory=list)
     optional_fields: list[str] = field(default_factory=list)
@@ -324,7 +329,7 @@ def filter_context_for_platform(
     Filter context for a platform, respecting consent and privacy rules.
 
     Algorithm:
-        1. Always include PUBLIC_FIELDS (if present in context).
+        1. Include present PUBLIC_FIELDS unless classified private in this context.
         2. For each required field in manifest:
            - If private → withheld (never shared directly).
            - If consented → added to preferences.
@@ -346,8 +351,11 @@ def filter_context_for_platform(
     shared: list[str] = []
     withheld: list[str] = []
 
-    # Step 1: Always include public fields
+    # Step 1: Context-specific private classification overrides public defaults.
     for f in PUBLIC_FIELDS:
+        if is_private_field(full_context, f):
+            withheld.append(f)
+            continue
         value = get_field_value(full_context, f)
         if value is not None:
             result.public[f] = value
@@ -421,9 +429,9 @@ def get_stakeholder_visible_fields(
     stakeholder_settings = sharing_settings.get(stakeholder)
 
     if not stakeholder_settings:
-        return list(PUBLIC_FIELDS)
+        return [f for f in PUBLIC_FIELDS if not is_private_field(ctx, f)]
 
-    visible = list(PUBLIC_FIELDS)
+    visible = [f for f in PUBLIC_FIELDS if not is_private_field(ctx, f)]
 
     share_list = stakeholder_settings.get("share") or []
     for f in share_list:
@@ -456,6 +464,9 @@ def get_stakeholder_hidden_fields(
     """
     visible = get_stakeholder_visible_fields(ctx, stakeholder)
     hidden = list(PRIVATE_FIELDS)
+    private_context = ctx.get("private_context")
+    if isinstance(private_context, dict):
+        hidden.extend(f for f in private_context if f != "_note" and f not in hidden)
 
     for f in CONSENT_REQUIRED_FIELDS:
         if f not in visible and f not in hidden:
@@ -489,7 +500,7 @@ def get_share_preview(
             would_withhold:   Fields that will be withheld.
             requires_consent: Non-private required fields needing user consent.
     """
-    would_share = list(PUBLIC_FIELDS)
+    would_share = [f for f in PUBLIC_FIELDS if not is_private_field(ctx, f)]
     would_withhold: list[str] = []
     requires_consent: list[str] = []
 

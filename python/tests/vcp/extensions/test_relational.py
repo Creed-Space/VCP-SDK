@@ -158,6 +158,30 @@ class TestAISelfModel:
         assert "flow" in dims
         assert len(dims) == 3
 
+    @pytest.mark.parametrize(
+        "core_name",
+        ["valence", "task_fit", "friction", "groundedness", "presence", "uncertainty", "depth"],
+    )
+    @pytest.mark.parametrize("core_present", [False, True])
+    def test_get_all_dimensions_reserves_core_names(
+        self, core_name: str, core_present: bool
+    ) -> None:
+        core = DimensionReport(value=7.0, uncertain=False)
+        custom_report = DimensionReport(value=3.0, uncertain=True)
+        custom = {core_name: custom_report, "flow": custom_report}
+        model = AISelfModel(
+            **{core_name: core if core_present else None},
+            custom_dimensions=custom,
+        )
+        expected = {"flow": custom_report}
+        if core_present:
+            expected[core_name] = core
+        assert model.get_all_dimensions() == expected
+        assert model.custom_dimensions == custom
+        assert model.to_dict()["custom_dimensions"] == {
+            name: report.to_dict() for name, report in custom.items()
+        }
+
     def test_to_dict(self) -> None:
         model = AISelfModel(
             valence=DimensionReport(value=7.0, uncertain=True),

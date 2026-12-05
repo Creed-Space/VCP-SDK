@@ -23,7 +23,7 @@ from .contracts import (
     RunStatus,
 )
 from .controlled import LocalControlledRuntime
-from .local import _timestamp, canonical_digest
+from .local import _snapshot_json, _timestamp, canonical_digest
 
 _HIGH_STAKES_KINDS = {"preference", "boundary", "relationship", "self_report"}
 _HIGH_STAKES_SENSITIVITY = {"clinical", "legal", "security", "welfare", "restricted"}
@@ -64,6 +64,7 @@ class LocalAccretiveRuntime(LocalControlledRuntime):
         self._candidates: dict[str, AccretionCandidate] = {}
         self._promotions: dict[str, PromotionRecord] = {}
         self._candidate_for_promotion: dict[str, str] = {}
+        self._consumed_candidates: set[str] = set()
         self._influences: dict[str, InfluenceReceipt] = {}
         self._revocations: dict[str, RevocationRecord] = {}
         self._revoked_assets: set[str] = set()
@@ -94,6 +95,11 @@ class LocalAccretiveRuntime(LocalControlledRuntime):
         sensitivity: str,
         confidence: float,
     ) -> AgentResult[AccretionCandidate]:
+        """Admit bounded candidates; caller provenance labels remain unresolved assertions.
+
+        Local validation does not establish label existence, authenticity, or authority.
+        """
+
         current = self._runs.get(run.ref)
         proof_ref = self._proof_for_run.get(run.ref)
         if current is None or current.status != RunStatus.COMPLETED or proof_ref is None:
@@ -110,7 +116,10 @@ class LocalAccretiveRuntime(LocalControlledRuntime):
                 ),
             )
         if not provenance_refs or any(
-            ref.startswith("vcp:artifact:model-output:") for ref in provenance_refs
+            not isinstance(ref, str)
+            or not ref.strip()
+            or ref.startswith("vcp:artifact:model-output:")
+            for ref in provenance_refs
         ):
             return self._result(
                 correlation="accretion.raw-output",
@@ -126,6 +135,21 @@ class LocalAccretiveRuntime(LocalControlledRuntime):
             )
         if not 0 <= confidence <= 1:
             raise ValueError("confidence must be between zero and one")
+        try:
+            content = _snapshot_json(content)
+        except (ValueError, TypeError, RecursionError):
+            return self._result(
+                correlation="accretion.content-invalid",
+                status=ResultStatus.BLOCKED,
+                value=None,
+                axes=(AssuranceAxis.SYNTAX, AssuranceAxis.INTEGRITY),
+                failure=FailureFrame(
+                    code="accretion.content-invalid",
+                    category="input",
+                    summary="Candidate content must be canonical JSON data",
+                    retry=RetryDisposition.NEVER,
+                ),
+            )
         if _contains_authority_ref(content):
             return self._result(
                 correlation="accretion.authority-in-content",
@@ -210,14 +234,14 @@ class LocalAccretiveRuntime(LocalControlledRuntime):
         candidate = AccretionCandidate.model_validate(
             {**candidate_payload, "digest": canonical_digest(candidate_payload)}
         )
-        self._candidates[candidate.ref] = candidate
+        self._candidates[candidate.ref] = candidate.model_copy(deep=True)
         self._artifacts[capsule_ref] = capsule
-        self._artifacts[candidate.ref] = candidate
+        self._artifacts[candidate.ref] = candidate.model_copy(deep=True)
         self._emit_event(
             event_type="accretion.candidate.created",
             aggregate_ref=run.ref,
             payload_ref=candidate.ref,
-            summary="A provenance-complete candidate entered validation",
+            summary="A bounded candidate entered local validation",
             evidence_refs=provenance_refs,
         )
         status = ResultStatus.DEGRADED if cross_tenant else ResultStatus.READY
@@ -233,8 +257,29 @@ class LocalAccretiveRuntime(LocalControlledRuntime):
         )
 
     async def promote(self, candidate: AccretionCandidate) -> AgentResult[PromotionRecord]:
+        """Consume one exact, current host-validated candidate lifecycle."""
+
         stored = self._candidates.get(candidate.ref)
-        if stored is None or stored.digest != candidate.digest:
+        try:
+            # Any content must be checked before model serialization can coerce it.
+            canonical_digest(candidate.content)
+            submitted_digest = canonical_digest(
+                candidate.model_dump(mode="json", exclude={"digest"})
+            )
+            stored_digest = (
+                canonical_digest(stored.model_dump(mode="json", exclude={"digest"}))
+                if stored is not None
+                else None
+            )
+        except (ValueError, TypeError, RecursionError):
+            submitted_digest = None
+            stored_digest = None
+        if (
+            stored is None
+            or stored.digest != candidate.digest
+            or stored.digest != submitted_digest
+            or stored.digest != stored_digest
+        ):
             return self._result(
                 correlation="promotion.candidate-unknown",
                 status=ResultStatus.BLOCKED,
@@ -245,6 +290,29 @@ class LocalAccretiveRuntime(LocalControlledRuntime):
                     category="accretion",
                     summary="The exact candidate is absent from the host validation store",
                     retry=RetryDisposition.NEVER,
+                ),
+            )
+        candidate = stored
+        expiry = (
+            datetime.fromisoformat(candidate.expires_at.replace("Z", "+00:00"))
+            if candidate.expires_at is not None
+            else None
+        )
+        if (
+            candidate.ref in self._consumed_candidates
+            or candidate.dependency_digest != self._accretion_dependency_digest
+            or (expiry is not None and self._clock() >= expiry)
+        ):
+            return self._result(
+                correlation="promotion.candidate-not-current",
+                status=ResultStatus.BLOCKED,
+                value=None,
+                axes=(AssuranceAxis.FRESHNESS, AssuranceAxis.AUTHORITY),
+                failure=FailureFrame(
+                    code="promotion.candidate-not-current",
+                    category="accretion",
+                    summary="The exact candidate expired, changed dependencies, or was consumed",
+                    retry=RetryDisposition.AFTER_REVIEW,
                 ),
             )
         if stored.quarantine_status == "quarantined":
@@ -312,6 +380,7 @@ class LocalAccretiveRuntime(LocalControlledRuntime):
         promotion = PromotionRecord.model_validate({**payload, "digest": canonical_digest(payload)})
         self._promotions[promotion.ref] = promotion
         self._candidate_for_promotion[promotion.ref] = candidate.ref
+        self._consumed_candidates.add(candidate.ref)
         self._artifacts[promotion.ref] = promotion
         self._emit_event(
             event_type="accretion.promoted",
@@ -410,6 +479,7 @@ class LocalAccretiveRuntime(LocalControlledRuntime):
                     retry=RetryDisposition.NEVER,
                 ),
             )
+        promotion = stored
         now = _timestamp(self._clock())
         affected: list[str] = []
         for ref, influence in tuple(self._influences.items()):

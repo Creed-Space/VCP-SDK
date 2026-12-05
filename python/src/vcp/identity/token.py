@@ -45,16 +45,19 @@ def _glob_match(parts: tuple[str, ...], segments: tuple[str, ...]) -> bool:
     ``*`` matches exactly one segment; ``**`` matches zero or more segments
     and may appear more than once in a pattern.
     """
-    if not parts:
-        return not segments
-    head, rest = parts[0], parts[1:]
-    if head == "**":
-        return any(_glob_match(rest, segments[i:]) for i in range(len(segments) + 1))
-    if not segments:
-        return False
-    if head != "*" and head != segments[0]:
-        return False
-    return _glob_match(rest, segments[1:])
+    # dp[j] records whether the processed pattern matches segments[:j].
+    dp = [True] + [False] * len(segments)
+    for part in parts:
+        next_dp = [False] * (len(segments) + 1)
+        if part == "**":
+            next_dp[0] = dp[0]
+            for j in range(1, len(segments) + 1):
+                next_dp[j] = dp[j] or next_dp[j - 1]
+        else:
+            for j, segment in enumerate(segments, start=1):
+                next_dp[j] = dp[j - 1] and (part == "*" or part == segment)
+        dp = next_dp
+    return dp[-1]
 
 
 def _canonical_version(version: str) -> str:

@@ -2,7 +2,7 @@
 
 This directory contains authored, language-neutral fixtures and checked runners
 for the Value-Context Protocol source candidate. The corpus currently contains
-30 JSON fixtures and 352 cases. Presence in the corpus is not a pass.
+31 JSON fixtures and 361 cases. Presence in the corpus is not a pass.
 [`coverage-manifest.json`](coverage-manifest.json) is the machine-readable
 authority for every vector's source, applicability, runner, fixture hash, and
 Python, Rust, and WebMCP status.
@@ -26,7 +26,7 @@ attestation.
 |:---|:---|:---|
 | `agent-runtime/` | Observe profile contracts, strict authority fields, and exact profile negotiation | `agent_runtime_profile.py` |
 | `identity/` | Token parsing, canonicalization, hierarchy, and patterns | `identity_parity.py` |
-| `transport/` | Content, hashes, JCS manifests, signatures, bundles, temporal and content policy | `transport_parity.py` |
+| `transport/` | Content, hashes, JCS manifests, Ed25519 and Ed25519+ML-DSA-65 hybrid signatures, bundles, temporal and content policy | `transport_parity.py` |
 | `semantics/` | CSM-1, personas, and layered composition | `csm1_parity.py`, `persona_parity.py`, `composition_parity.py` |
 | `adaptation/` | Context encoding, lifecycle, and messaging | `context_parity.py`, `state_machine_conformance.py`, `messaging_conformance.py` |
 | `interop/` | Complete signed bundles and cross-implementation roundtrips | `interop_parity.py` |

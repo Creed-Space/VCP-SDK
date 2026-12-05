@@ -323,7 +323,8 @@ class PDPEnforcer:
     causes the final result to be BLOCK (fail-closed). ESCALATE
     decisions are promoted to BLOCK if no escalation handler is set.
 
-    Optionally integrates with AuditLogger for decision logging.
+    The optional AuditLogger argument is retained for API compatibility.
+    Evaluation does not emit audit records; hosts must log decisions explicitly.
     """
 
     def __init__(

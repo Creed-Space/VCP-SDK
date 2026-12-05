@@ -59,10 +59,21 @@
     },
     "signature": {
       "type": "string",
-      "pattern": "^base64:[A-Za-z0-9+/]{85}[AQgw]==$",
-      "description": "Ed25519 signature of canonical message (excluding this field)",
-      "maxLength": 95,
-      "minLength": 95
+      "description": "Signature of the canonical message (excluding this field): Ed25519 (64 bytes), or Ed25519+ML-DSA-65 hybrid (3373 bytes) per the draft VCP v3.2 PQ signature amendment. The verifier's configured key selects the suite.",
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^base64:[A-Za-z0-9+/]{85}[AQgw]==$",
+          "maxLength": 95,
+          "minLength": 95
+        },
+        {
+          "type": "string",
+          "pattern": "^base64:[A-Za-z0-9+/]{4497}[AQgw]==$",
+          "maxLength": 4507,
+          "minLength": 4507
+        }
+      ]
     }
   },
   "additionalProperties": false,

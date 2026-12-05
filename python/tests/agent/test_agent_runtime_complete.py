@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+
+import pytest
 
 from vcp.agent import (
     Affordance,
@@ -137,6 +139,91 @@ def test_controlled_profile_has_exact_lineage_and_runtime_proof() -> None:
     run(scenario())
 
 
+@pytest.mark.parametrize("changed_field", ["target", "operation", "reason"])
+def test_control_rejects_conflicting_idempotency_key_reuse(changed_field: str) -> None:
+    async def scenario() -> None:
+        service = LocalControlledRuntime(clock=lambda: FIXED_NOW)
+        runtime, _, governed_run, _ = await controlled_setup(service)
+        _, _, other_run, _ = await controlled_setup(service)
+        first = await runtime.control(  # type: ignore[attr-defined]
+            governed_run, "pause", "hold", idempotency_key="shared-key"
+        )
+        assert first.status == ResultStatus.READY
+        before = (
+            dict(service._runs),
+            dict(service._artifacts),
+            tuple(service._events),
+            dict(service._control_results),
+        )
+        result = await runtime.control(  # type: ignore[attr-defined]
+            other_run if changed_field == "target" else governed_run,
+            "cancel" if changed_field == "operation" else "pause",
+            "different" if changed_field == "reason" else "hold",
+            idempotency_key="shared-key",
+        )
+        assert result.status == ResultStatus.BLOCKED
+        assert result.value is None
+        assert result.failure is not None
+        assert result.failure.code == "control.idempotency-conflict"
+        assert (
+            service._runs,
+            service._artifacts,
+            tuple(service._events),
+            service._control_results,
+        ) == before
+
+    run(scenario())
+
+
+def test_control_replay_preserves_historical_result_without_reapplying() -> None:
+    async def scenario() -> None:
+        service = LocalControlledRuntime(clock=lambda: FIXED_NOW)
+        runtime, _, governed_run, _ = await controlled_setup(service)
+        original = await runtime.control(  # type: ignore[attr-defined]
+            governed_run, "pause", "hold", idempotency_key="pause-key"
+        )
+        resumed = await runtime.control(  # type: ignore[attr-defined]
+            governed_run, "resume", "release", idempotency_key="resume-key"
+        )
+        assert resumed.status == ResultStatus.READY
+        before = (dict(service._runs), dict(service._artifacts), tuple(service._events))
+        replay = await runtime.control(  # type: ignore[attr-defined]
+            governed_run, "pause", "hold", idempotency_key="pause-key"
+        )
+        assert replay.status == ResultStatus.READY
+        assert replay.require_value() == original.require_value()
+        assert service._runs[governed_run.ref].status.value == "ready"
+        assert (service._runs, service._artifacts, tuple(service._events)) == before
+
+    run(scenario())
+
+
+def test_control_blocked_attempt_does_not_reserve_idempotency_key() -> None:
+    async def scenario() -> None:
+        service = LocalControlledRuntime(clock=lambda: FIXED_NOW)
+        runtime, _, governed_run, affordance = await controlled_setup(service)
+        blocked = await runtime.control(  # type: ignore[attr-defined]
+            governed_run, "compensate", "undo", idempotency_key="retry-key"
+        )
+        assert blocked.status == ResultStatus.BLOCKED
+        assert "retry-key" not in service._control_results
+        arguments = {"key": "retry", "value": "temporary"}
+        intent = (
+            await runtime.preflight(  # type: ignore[attr-defined]
+                governed_run, affordance, arguments
+            )
+        ).require_value()
+        effect = await runtime.perform(intent, arguments)  # type: ignore[attr-defined]
+        assert effect.status == ResultStatus.READY
+        retried = await runtime.control(  # type: ignore[attr-defined]
+            governed_run, "compensate", "undo", idempotency_key="retry-key"
+        )
+        assert retried.status == ResultStatus.READY
+        assert service.setting("retry") is None
+
+    run(scenario())
+
+
 def test_human_review_is_host_owned_and_mints_fresh_authority() -> None:
     async def scenario() -> None:
         service = LocalControlledRuntime(
@@ -240,6 +327,168 @@ def test_cancel_after_claim_stops_dispatch() -> None:
         assert result.status == ResultStatus.BLOCKED
         assert result.require_value().effect_status == EffectStatus.NONE
         assert service.setting("cancelled") is None
+
+    run(scenario())
+
+
+def test_dispatch_and_reconciliation_own_nested_argument_snapshots() -> None:
+    async def scenario() -> None:
+        class BorrowedDict(dict):
+            def __deepcopy__(self, _memo: dict[int, object]) -> BorrowedDict:
+                return self
+
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def before_dispatch(_intent):  # type: ignore[no-untyped-def]
+            entered.set()
+            await release.wait()
+
+        service = LocalControlledRuntime(
+            clock=lambda: FIXED_NOW,
+            before_dispatch=before_dispatch,
+            simulate_timeout_after_effect=True,
+        )
+        runtime, _, governed_run, affordance = await controlled_setup(service)
+        value = BorrowedDict(items=[1e20, -1e20])
+        arguments = {"key": "owned", "value": value}
+        intent = (
+            await runtime.preflight(  # type: ignore[attr-defined]
+                governed_run, affordance, arguments
+            )
+        ).require_value()
+        task = asyncio.create_task(runtime.perform(intent, arguments))  # type: ignore[attr-defined]
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        arguments["key"] = "other"
+        value["items"].append(2)
+        release.set()
+        effect = (await task).require_value()
+        assert effect.effect_status == EffectStatus.INDETERMINATE
+        assert service.setting("owned") == {"items": [1e20, -1e20]}
+        assert service.setting("other") is None
+        borrowed = service.setting("owned")
+        borrowed["items"].append(3)
+        assert service.setting("owned") == {"items": [1e20, -1e20]}
+        reconciled = await runtime.reconcile(effect)  # type: ignore[attr-defined]
+        assert reconciled.status == ResultStatus.READY
+        claim_ref = reconciled.require_value().evidence_refs[0]
+        claim = (await runtime.expand(claim_ref)).require_value()  # type: ignore[attr-defined]
+        claim.object["items"].append(4)
+        fresh_claim = (await runtime.expand(claim_ref)).require_value()  # type: ignore[attr-defined]
+        assert fresh_claim.object == {"items": [1e20, -1e20]}
+
+    run(scenario())
+
+
+def test_dispatch_rechecks_host_availability_after_claim() -> None:
+    async def scenario() -> None:
+        async def before_dispatch(_intent):  # type: ignore[no-untyped-def]
+            service.set_availability("local.setting.write", AffordanceState.UNAVAILABLE)
+
+        service = LocalControlledRuntime(clock=lambda: FIXED_NOW, before_dispatch=before_dispatch)
+        runtime, _, governed_run, affordance = await controlled_setup(service)
+        arguments = {"key": "unavailable", "value": 1}
+        intent = (
+            await runtime.preflight(  # type: ignore[attr-defined]
+                governed_run, affordance, arguments
+            )
+        ).require_value()
+        result = await runtime.perform(intent, arguments)  # type: ignore[attr-defined]
+        assert result.status == ResultStatus.BLOCKED
+        assert result.require_value().effect_status == EffectStatus.NONE
+        assert service.setting("unavailable") is None
+
+    run(scenario())
+
+
+def test_invalid_json_arguments_are_blocked_without_consuming_authority() -> None:
+    async def scenario() -> None:
+        service = LocalControlledRuntime(clock=lambda: FIXED_NOW)
+        runtime, _, governed_run, affordance = await controlled_setup(service)
+        valid = {"key": "json", "value": 1}
+        intent = (
+            await runtime.preflight(  # type: ignore[attr-defined]
+                governed_run, affordance, valid
+            )
+        ).require_value()
+        cycle: dict[str, object] = {}
+        cycle["cycle"] = cycle
+        for value in (float("nan"), 2**53, object(), cycle):
+            invalid = {"key": "json", "value": value}
+            preflight = await runtime.preflight(  # type: ignore[attr-defined]
+                governed_run, affordance, invalid
+            )
+            assert preflight.status == ResultStatus.BLOCKED
+            performed = await runtime.perform(intent, invalid)  # type: ignore[attr-defined]
+            assert performed.status == ResultStatus.BLOCKED
+        performed = await runtime.perform(intent, valid)  # type: ignore[attr-defined]
+        assert performed.status == ResultStatus.READY
+
+    run(scenario())
+
+
+def test_host_unavailability_cannot_be_overridden_by_a_submitted_affordance() -> None:
+    async def scenario() -> None:
+        service = LocalControlledRuntime(clock=lambda: FIXED_NOW)
+        service.set_availability("local.setting.write", AffordanceState.UNAVAILABLE)
+        runtime, _, governed_run, unavailable = await controlled_setup(service)
+        forged = unavailable.model_copy(update={"state": AffordanceState.AVAILABLE})
+        result = await runtime.preflight(  # type: ignore[attr-defined]
+            governed_run, forged, {"key": "blocked", "value": 1}
+        )
+        assert result.status == ResultStatus.UNAVAILABLE
+        assert service.setting("blocked") is None
+
+    run(scenario())
+
+
+def test_reconciliation_and_review_cannot_release_control_holds() -> None:
+    async def scenario() -> None:
+        service = LocalControlledRuntime(
+            clock=lambda: FIXED_NOW, simulate_timeout_after_effect=True
+        )
+        runtime, _, governed_run, affordance = await controlled_setup(service)
+        arguments = {"key": "held", "value": 1}
+        intent = (
+            await runtime.preflight(  # type: ignore[attr-defined]
+                governed_run, affordance, arguments
+            )
+        ).require_value()
+        effect = (
+            await runtime.perform(intent, arguments)  # type: ignore[attr-defined]
+        ).require_value()
+        await runtime.control(  # type: ignore[attr-defined]
+            governed_run, "object", "unresolved", idempotency_key="object"
+        )
+        await runtime.control(  # type: ignore[attr-defined]
+            governed_run, "escalate", "review", idempotency_key="escalate"
+        )
+        reconciled = await runtime.reconcile(effect)  # type: ignore[attr-defined]
+        assert reconciled.status == ResultStatus.READY
+        assert service._runs[governed_run.ref].status.value == "awaiting_review"
+        blocked = await runtime.preflight(  # type: ignore[attr-defined]
+            governed_run, affordance, arguments
+        )
+        assert blocked.status == ResultStatus.BLOCKED
+        proof = await runtime.prove(governed_run)  # type: ignore[attr-defined]
+        assert proof.status == ResultStatus.BLOCKED
+
+        for operation in ("object", "pause", "cancel"):
+            reviewed_service = LocalControlledRuntime(
+                clock=lambda: FIXED_NOW, require_human_review=True
+            )
+            reviewed, _, review_run, option = await controlled_setup(reviewed_service)
+            pending = (
+                await reviewed.preflight(  # type: ignore[attr-defined]
+                    review_run, option, arguments
+                )
+            ).require_value()
+            await reviewed.control(  # type: ignore[attr-defined]
+                review_run, operation, "hold", idempotency_key=operation
+            )
+            with pytest.raises(ValueError, match="review cannot revive"):
+                await reviewed_service.record_human_review(
+                    pending.ref, "vcp:artifact:principal:authenticated-reviewer"
+                )
 
     run(scenario())
 
@@ -385,7 +634,8 @@ def test_budget_reserve_rejects_false_economy() -> None:
     run(scenario())
 
 
-def test_accretion_is_candidate_first_scoped_traceable_and_revocable() -> None:
+@pytest.mark.parametrize("tamper", [False, True])
+def test_accretion_is_candidate_first_scoped_traceable_and_revocable(tamper: bool) -> None:
     async def scenario() -> None:
         service = LocalAccretiveRuntime(clock=lambda: FIXED_NOW)
         runtime, governed_run, evidence_ref = await accretive_setup(service)
@@ -408,11 +658,16 @@ def test_accretion_is_candidate_first_scoped_traceable_and_revocable() -> None:
             )
         ).require_value()
         assert len(influences) == 1
+        submitted = (
+            promotion.model_copy(update={"promoted_asset_ref": "vcp:artifact:memory:asset.unrelated"})
+            if tamper else promotion
+        )
         revocation = await runtime.revoke(  # type: ignore[attr-defined]
-            promotion,
+            submitted,
             "contradicting evidence",
         )
         assert revocation.require_value().downstream_influence_refs
+        assert revocation.require_value().promoted_asset_ref == promotion.promoted_asset_ref
         after = (
             await runtime.retrieve_promoted(  # type: ignore[attr-defined]
                 scope=("tenant:local-reference", "project:test"),
@@ -420,6 +675,79 @@ def test_accretion_is_candidate_first_scoped_traceable_and_revocable() -> None:
             )
         ).require_value()
         assert after == ()
+        replay = await runtime.promote(candidate)  # type: ignore[attr-defined]
+        assert replay.status == ResultStatus.BLOCKED
+
+    run(scenario())
+
+
+def test_promotion_uses_owned_current_candidate_and_consumes_its_lifecycle() -> None:
+    async def scenario() -> None:
+        now = [FIXED_NOW]
+        for invalidation in ("none", "expiry", "dependency"):
+            now[0] = FIXED_NOW
+            service = LocalAccretiveRuntime(clock=lambda: now[0])
+            runtime, governed_run, evidence_ref = await accretive_setup(service)
+            content = {"steps": ["bounded"], "numbers": [1e20, -1e20]}
+            candidate = (
+                await runtime.propose_accretion(  # type: ignore[attr-defined]
+                    governed_run,
+                    candidate_kind="procedure",
+                    content=content,
+                    scope=("tenant:local-reference",),
+                    provenance_refs=(evidence_ref,),
+                )
+            ).require_value()
+            content["steps"].append("caller mutation")
+            assert candidate.content == {"steps": ["bounded"], "numbers": [1e20, -1e20]}
+            altered = candidate.model_copy(update={"scope": ("tenant:other",)})
+            tampered = await runtime.promote(altered)  # type: ignore[attr-defined]
+            assert tampered.status == ResultStatus.BLOCKED
+            candidate.content["steps"].append("returned object mutation")
+            mutated = await runtime.promote(candidate)  # type: ignore[attr-defined]
+            assert mutated.status == ResultStatus.BLOCKED
+            original = candidate.model_copy(
+                update={"content": {"steps": ["bounded"], "numbers": [1e20, -1e20]}}
+            )
+            if invalidation == "expiry":
+                now[0] += timedelta(days=31)
+            elif invalidation == "dependency":
+                service.rotate_accretion_dependency("changed before promotion")
+            first = await runtime.promote(original)  # type: ignore[attr-defined]
+            expected = ResultStatus.READY if invalidation == "none" else ResultStatus.BLOCKED
+            assert first.status == expected
+            replay = await runtime.promote(original)  # type: ignore[attr-defined]
+            assert replay.status == ResultStatus.BLOCKED
+
+    run(scenario())
+
+
+@pytest.mark.parametrize("label", ["", " \t\n", None, 7, {}])
+def test_accretion_rejects_blank_and_nonstring_provenance_labels(label: object) -> None:
+    async def scenario() -> None:
+        service = LocalAccretiveRuntime(clock=lambda: FIXED_NOW)
+        runtime, governed_run, evidence_ref = await accretive_setup(service)
+        blocked = await runtime.propose_accretion(  # type: ignore[attr-defined]
+            governed_run,
+            candidate_kind="procedure",
+            content={"steps": ["safe"]},
+            scope=("tenant:local-reference",),
+            provenance_refs=(evidence_ref, label),
+        )
+        assert blocked.status == ResultStatus.BLOCKED
+        assert blocked.value is None
+        assert not service._candidates
+        assert not service._promotions
+        ordinary_label = "local-observation:setting-write"
+        accepted = await runtime.propose_accretion(  # type: ignore[attr-defined]
+            governed_run,
+            candidate_kind="procedure",
+            content={"steps": ["safe"]},
+            scope=("tenant:local-reference",),
+            provenance_refs=(ordinary_label,),
+        )
+        assert accepted.status == ResultStatus.READY
+        assert accepted.require_value().supporting_evidence_refs == (ordinary_label,)
 
     run(scenario())
 

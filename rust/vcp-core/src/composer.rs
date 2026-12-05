@@ -272,15 +272,27 @@ impl Composer {
         let base = &constitutions[0];
         let mut merged = base.rules.clone();
         let mut conflicts = Vec::new();
+        let mut sources: HashMap<String, String> = base
+            .rules
+            .iter()
+            .map(|rule| (rule.clone(), base.id.clone()))
+            .collect();
 
         for constitution in &constitutions[1..] {
             for rule in &constitution.rules {
-                if let Some(conflict) =
+                if let Some(mut conflict) =
                     self.detect_conflict(rule, &constitution.id, &merged, &base.id)
                 {
+                    conflict.source_b = sources
+                        .get(&conflict.rule_b)
+                        .cloned()
+                        .unwrap_or_else(|| "unknown".to_string());
                     conflicts.push(conflict);
                 } else {
                     merged.push(rule.clone());
+                    sources
+                        .entry(rule.clone())
+                        .or_insert_with(|| constitution.id.clone());
                 }
             }
         }
@@ -304,15 +316,19 @@ impl Composer {
 
         for constitution in constitutions {
             for rule in &constitution.rules {
-                let existing_source = sources.get(rule).map_or("unknown", String::as_str);
-
-                if let Some(conflict) =
-                    self.detect_conflict(rule, &constitution.id, &merged, existing_source)
+                if let Some(mut conflict) =
+                    self.detect_conflict(rule, &constitution.id, &merged, "unknown")
                 {
+                    conflict.source_b = sources
+                        .get(&conflict.rule_b)
+                        .cloned()
+                        .unwrap_or_else(|| "unknown".to_string());
                     conflicts.push(conflict);
                 } else {
                     merged.push(rule.clone());
-                    sources.insert(rule.clone(), constitution.id.clone());
+                    sources
+                        .entry(rule.clone())
+                        .or_insert_with(|| constitution.id.clone());
                 }
             }
         }
@@ -405,9 +421,13 @@ impl Composer {
                 }
 
                 // Check for semantic conflicts.
-                if let Some(conflict) =
+                if let Some(mut conflict) =
                     self.detect_conflict(rule, &constitution.id, &merged, "earlier")
                 {
+                    conflict.source_b = sources
+                        .get(&conflict.rule_b.to_lowercase())
+                        .cloned()
+                        .unwrap_or_else(|| "unknown".to_string());
                     conflicts.push(conflict);
                     continue;
                 }
@@ -546,6 +566,7 @@ fn a_lower_has_must_without_not(s: &str) -> bool {
 }
 
 /// Compose the language-neutral layered conformance profile.
+/// Layer guards apply to higher-numbered layers; equal-layer bundles retain input order.
 #[must_use]
 pub fn compose_layered(
     bundles: &[LayeredBundle],
@@ -554,6 +575,22 @@ pub fn compose_layered(
     if bundles.is_empty() {
         return LayeredCompositionOutcome {
             result: "default_constitution".to_string(),
+            ..Default::default()
+        };
+    }
+    let mut seen = HashSet::new();
+    let mut duplicates: Vec<String> = bundles
+        .iter()
+        .filter(|bundle| !seen.insert(bundle.id.clone()))
+        .map(|bundle| bundle.id.clone())
+        .collect();
+    duplicates.sort();
+    duplicates.dedup();
+    if !duplicates.is_empty() {
+        return LayeredCompositionOutcome {
+            result: "CONFLICT".to_string(),
+            conflict_type: Some("duplicate_id".to_string()),
+            conflicting_ids: duplicates,
             ..Default::default()
         };
     }
@@ -657,6 +694,53 @@ pub fn compose_layered(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn conflicts_preserve_matched_rule_source_and_first_accepted_origin() {
+        let constitutions = vec![
+            Constitution::new("base", vec!["Be clear.".to_string()], 0),
+            Constitution::new("extension", vec!["Always protect user privacy.".to_string()], 0),
+            Constitution::new("incoming", vec!["Never protect user privacy.".to_string()], 0),
+        ];
+        let composer = Composer::new();
+        let base = composer.compose(&constitutions, CompositionMode::Base).unwrap();
+        assert_eq!(base.conflicts[0].source_b, "extension");
+        for mode in [CompositionMode::Extend, CompositionMode::Strict] {
+            let error = composer.compose(&constitutions, mode).unwrap_err();
+            assert_eq!(error.conflicts[0].source_b, "extension");
+        }
+        let repeated = vec![constitutions[1].clone(),
+            Constitution::new("repeat", constitutions[1].rules.clone(), 0),
+            constitutions[2].clone()];
+        let error = composer.compose(&repeated, CompositionMode::Extend).unwrap_err();
+        assert_eq!(error.conflicts[0].source_b, "extension");
+    }
+
+    #[test]
+    fn layered_empty_availability_and_duplicate_ids_are_explicit() {
+        let bundle = LayeredBundle {
+            id: "a".to_string(), rule: None,
+            composition: LayeredComposition {
+                requires: vec!["a".to_string()],
+                ..Default::default()
+            },
+        };
+        assert_ne!(compose_layered(&[bundle.clone()], None).result, "MISSING_DEPENDENCY");
+        let empty = compose_layered(&[bundle], Some(&[]));
+        assert_eq!(empty.result, "MISSING_DEPENDENCY");
+        assert_eq!(empty.missing, vec!["a"]);
+        let mut bundles: Vec<LayeredBundle> = serde_json::from_value(serde_json::json!([
+            {"id":"b","composition":{"conflicts_with":["a"]}},
+            {"id":"a","composition":{"requires":["missing"]}},
+            {"id":"b"}, {"id":"a"}
+        ])).unwrap();
+        let duplicate = compose_layered(&bundles, None);
+        assert_eq!(duplicate.result, "CONFLICT");
+        assert_eq!(duplicate.conflict_type.as_deref(), Some("duplicate_id"));
+        assert_eq!(duplicate.conflicting_ids, vec!["a", "b"]);
+        bundles.reverse();
+        assert_eq!(compose_layered(&bundles, None), duplicate);
+    }
 
     // ── Empty / single constitution ──────────────────────────
 

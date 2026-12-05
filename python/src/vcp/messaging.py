@@ -10,7 +10,11 @@ Messaging Specification v2.0. Supports four message types:
 - escalation: Escalate safety concerns to parent agents
 
 Signing follows RFC 8785 (JSON Canonicalization Scheme) with Ed25519,
-consistent with VCP v2.0 manifest signing.
+consistent with VCP v2.0 manifest signing. A sender holding an ML-DSA-65 seed
+may instead sign with the Ed25519+ML-DSA-65 hybrid suite (draft VCP v3.2
+amendment): the envelope has no algorithm field, so the verifier's configured
+key selects the suite (32-byte Ed25519 key or 1984-byte hybrid key) and the
+signature must have that suite's exact length.
 """
 
 from __future__ import annotations
@@ -28,6 +32,8 @@ from datetime import datetime, timezone
 from typing import Any
 
 import rfc8785
+
+from .pq import HYBRID_PUBLIC_KEY_LEN, HYBRID_SIGNATURE_LEN, sign_hybrid, verify_hybrid
 
 # Protocol version for v2.0 messages.
 PROTOCOL_VERSION = "2.0"
@@ -54,6 +60,8 @@ _TIMESTAMP_PATTERN = re.compile(
 )
 _CONTENT_HASH_PATTERN = re.compile(r"^sha256:[0-9a-f]{64}$")
 _SIGNATURE_PATTERN = re.compile(r"^base64:[A-Za-z0-9+/]{85}[AQgw]==$")
+# Ed25519+ML-DSA-65 hybrid signature: 3373 bytes, 4500 base64 characters.
+_HYBRID_SIGNATURE_PATTERN = re.compile(r"^base64:[A-Za-z0-9+/]{4497}[AQgw]==$")
 _VERSION_PATTERN = re.compile(r"^[0-9]+\.[0-9]+(?:\.[0-9]+)?$")
 _CREED_URI_PATTERN = re.compile(r"^creed://[a-z0-9.-]+/[a-zA-Z0-9._/@-]+$")
 _MODEL_FAMILY_PATTERN = re.compile(r"^[a-zA-Z0-9*-]+$")
@@ -62,15 +70,21 @@ _ENVIRONMENTS = frozenset({"production", "staging", "development", "testing"})
 
 
 def _decode_canonical_signature(value: Any) -> bytes | None:
-    """Decode one canonical standard-base64 Ed25519 signature."""
-    if not isinstance(value, str) or _SIGNATURE_PATTERN.fullmatch(value) is None:
+    """Decode one canonical standard-base64 Ed25519 or hybrid signature."""
+    if not isinstance(value, str):
+        return None
+    if _SIGNATURE_PATTERN.fullmatch(value) is not None:
+        expected_length = 64
+    elif _HYBRID_SIGNATURE_PATTERN.fullmatch(value) is not None:
+        expected_length = HYBRID_SIGNATURE_LEN
+    else:
         return None
     encoded = value[7:]
     try:
         decoded = base64.b64decode(encoded, validate=True)
     except (binascii.Error, ValueError):
         return None
-    if len(decoded) != 64 or base64.b64encode(decoded).decode("ascii") != encoded:
+    if len(decoded) != expected_length or base64.b64encode(decoded).decode("ascii") != encoded:
         return None
     return decoded
 
@@ -101,7 +115,8 @@ class VcpMessage:
         recipient: Target agent identifier, or "broadcast".
         timestamp: ISO 8601 UTC timestamp of message creation.
         payload: Type-specific payload object.
-        signature: Optional Ed25519 signature of the canonical message.
+        signature: Optional Ed25519 (or Ed25519+ML-DSA-65 hybrid) signature of
+            the canonical message.
     """
 
     vcp_message: str
@@ -359,7 +374,10 @@ def _validate_payload(message_type: str, payload: dict[str, Any]) -> list[str]:
                     constraint["source_constitution_ref"]
                 ):
                     errors.append(f"{prefix}.source_constitution_ref must be a creed:// URI")
-        if payload.get("propagation_mode") not in {"merge", "override"}:
+        propagation_mode = payload.get("propagation_mode")
+        if not isinstance(propagation_mode, str) or propagation_mode not in {
+            "merge", "override"
+        }:
             errors.append("payload.propagation_mode must be 'merge' or 'override'")
     elif message_type == "escalation":
         allowed = {"severity", "reason", "context", "blocked_action", "requires_ack"}
@@ -380,7 +398,11 @@ def _validate_payload(message_type: str, payload: dict[str, Any]) -> list[str]:
                 )
         if "requires_ack" in payload and not isinstance(payload["requires_ack"], bool):
             errors.append("payload.requires_ack must be a boolean")
-        if severity in ACK_REQUIRED_SEVERITIES and payload.get("requires_ack") is not True:
+        if (
+            isinstance(severity, str)
+            and severity in ACK_REQUIRED_SEVERITIES
+            and payload.get("requires_ack") is not True
+        ):
             errors.append(f"requires_ack must be true for severity '{severity}'")
     return errors
 
@@ -435,6 +457,8 @@ def message_from_dict(data: dict[str, Any]) -> VcpMessage:
     unknown = data.keys() - allowed
     if unknown:
         raise ValueError(f"message contains unknown fields: {', '.join(sorted(unknown))}")
+    if "signature" in data and not isinstance(data["signature"], str):
+        raise ValueError("signature must be a string when present")
     return VcpMessage(
         vcp_message=data["vcp_message"],
         type=data["type"],
@@ -447,7 +471,9 @@ def message_from_dict(data: dict[str, Any]) -> VcpMessage:
     )
 
 
-def sign_message(msg: VcpMessage, secret_key: bytes) -> VcpMessage:
+def sign_message(
+    msg: VcpMessage, secret_key: bytes, *, mldsa_seed: bytes | None = None
+) -> VcpMessage:
     """Sign a message's envelope using Ed25519.
 
     The signature covers the RFC 8785 canonical form of the full message
@@ -457,6 +483,9 @@ def sign_message(msg: VcpMessage, secret_key: bytes) -> VcpMessage:
     Args:
         msg: The message to sign.
         secret_key: Ed25519 secret key bytes (32 bytes).
+        mldsa_seed: Optional 32-byte ML-DSA-65 seed. When given, the message is
+            signed with the Ed25519+ML-DSA-65 hybrid suite (3373-byte
+            signature); when omitted, output is the unchanged Ed25519 form.
 
     Returns:
         A new VcpMessage with the ``signature`` field set.
@@ -473,7 +502,10 @@ def sign_message(msg: VcpMessage, secret_key: bytes) -> VcpMessage:
     canonical = rfc8785.dumps(to_sign)
 
     private_key = Ed25519PrivateKey.from_private_bytes(secret_key)
-    sig_bytes = private_key.sign(canonical)
+    if mldsa_seed is None:
+        sig_bytes = private_key.sign(canonical)
+    else:
+        sig_bytes = sign_hybrid(private_key, mldsa_seed, canonical)
     sig_b64 = base64.b64encode(sig_bytes).decode("ascii")
 
     return VcpMessage(
@@ -488,17 +520,23 @@ def sign_message(msg: VcpMessage, secret_key: bytes) -> VcpMessage:
     )
 
 
-def verify_message(msg: VcpMessage, public_key: bytes) -> bool:
-    """Verify a message's Ed25519 signature.
+def verify_message(msg: VcpMessage, public_key: bytes, *, require_pq: bool = False) -> bool:
+    """Verify a message's signature against the sender's configured key.
 
     Args:
         msg: The signed message.
-        public_key: Ed25519 public key bytes (32 bytes).
+        public_key: Ed25519 public key bytes (32 bytes), or an
+            Ed25519+ML-DSA-65 hybrid public key (1984 bytes). The key selects
+            the suite; a signature of the other suite never verifies.
+        require_pq: Reject Ed25519-only keys.
 
     Returns:
         True if the signature is valid, False otherwise.
     """
     if not msg.signature:
+        return False
+    hybrid_key = isinstance(public_key, bytes) and len(public_key) == HYBRID_PUBLIC_KEY_LEN
+    if require_pq and not hybrid_key:
         return False
 
     from cryptography.exceptions import InvalidSignature
@@ -514,6 +552,10 @@ def verify_message(msg: VcpMessage, public_key: bytes) -> bool:
 
     sig_bytes = _decode_canonical_signature(msg.signature)
     if sig_bytes is None:
+        return False
+    if hybrid_key:
+        return verify_hybrid(public_key, canonical, sig_bytes)
+    if len(sig_bytes) != 64:
         return False
 
     try:

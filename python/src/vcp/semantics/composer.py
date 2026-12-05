@@ -146,15 +146,18 @@ class Composer:
         base = constitutions[0]
         merged = list(base.rules)
         conflicts: list[Conflict] = []
+        sources = {rule: base.id for rule in base.rules}
 
         for const in constitutions[1:]:
             for rule in const.rules:
                 conflict = self._detect_conflict(rule, const.id, merged, base.id)
                 if conflict:
                     # BASE wins - record but don't add
+                    conflict.source_b = sources.get(conflict.rule_b, "unknown")
                     conflicts.append(conflict)
                 else:
                     merged.append(rule)
+                    sources.setdefault(rule, const.id)
 
         return CompositionResult(
             merged_rules=merged,
@@ -178,13 +181,14 @@ class Composer:
                     rule,
                     const.id,
                     merged,
-                    sources.get(rule, "unknown"),
+                    "unknown",
                 )
                 if conflict:
+                    conflict.source_b = sources.get(conflict.rule_b, "unknown")
                     conflicts.append(conflict)
                 else:
                     merged.append(rule)
-                    sources[rule] = const.id
+                    sources.setdefault(rule, const.id)
 
         if conflicts:
             resolved = self._try_resolve_via_hook(conflicts, CompositionMode.EXTEND, merged)
@@ -259,6 +263,7 @@ class Composer:
                 # Check for semantic conflicts
                 conflict = self._detect_conflict(rule, const.id, merged, "earlier")
                 if conflict:
+                    conflict.source_b = sources.get(conflict.rule_b.lower().strip(), "unknown")
                     conflicts.append(conflict)
                     continue
 
@@ -470,10 +475,25 @@ def compose_layered(
 
     This profile adds layer precedence, explicit dependency declarations, and
     explicit mutual-exclusion metadata to the rule-level ``Composer`` API.
+    Layer guards apply to higher-numbered layers; equal-layer bundles retain input order.
     """
     if not bundles:
         return {"result": "default_constitution"}
-    available = set(available_constitutions or [bundle["id"] for bundle in bundles])
+    counts: dict[str, int] = {}
+    for bundle in bundles:
+        counts[bundle["id"]] = counts.get(bundle["id"], 0) + 1
+    duplicates = sorted(identifier for identifier, count in counts.items() if count > 1)
+    if duplicates:
+        return {
+            "result": "CONFLICT",
+            "conflict_type": "duplicate_id",
+            "conflicting_ids": duplicates,
+        }
+    available = set(
+        available_constitutions
+        if available_constitutions is not None
+        else [bundle["id"] for bundle in bundles]
+    )
     missing = sorted(
         {
             required

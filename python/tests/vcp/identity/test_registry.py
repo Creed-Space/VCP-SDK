@@ -325,8 +325,36 @@ class TestQueryResult:
         assert len(result.tokens) == 5
         assert result.has_more is True
 
-    def test_redacted_count(self):
-        """Redacted count tracks hidden tokens."""
+    @pytest.mark.parametrize(
+        "pattern",
+        ["company.**.legal.**", "company.*.**.guide", "**.*.legal.**", "**.**.guide"],
+    )
+    def test_general_globs_match_before_limiting_results(self, pattern):
+        registry = LocalRegistry()
+        for name in ("company.a.hr.other", "company.b.legal.guide", "company.c.legal.guide"):
+            registry.register(Token.parse(name))
+        result = registry.find(pattern, create_authorization(), max_results=1)
+        assert [token.canonical for token in result.tokens] == ["company.b.legal.guide"]
+        assert result.has_more is True
+
+    def test_middle_glob_cannot_overlap_prefix_and_suffix(self):
+        registry = LocalRegistry()
+        for name in ("abc.def.ghi", "abc.def.ghi.jkl.def.ghi"):
+            registry.register(Token.parse(name))
+        result = registry.find("abc.def.ghi.**.def.ghi", create_authorization(), max_results=1)
+        assert [token.canonical for token in result.tokens] == ["abc.def.ghi.jkl.def.ghi"]
+        assert result.has_more is True
+        assert registry.find("abc.def.ghi.**.def.ghi", create_authorization(), max_results=0).tokens == []
+
+    def test_mixed_wildcard_filters_before_the_result_limit(self):
+        registry = LocalRegistry()
+        for name in ("user.z.secret", "user.a.other", "user.b.other"):
+            registry.register(Token.parse(name))
+        result = registry.find("user.**.secret", create_authorization(), max_results=1)
+        assert [token.canonical for token in result.tokens] == ["user.z.secret"]
+
+    def test_personal_existence_is_absent_from_redaction_metadata(self):
+        """Unauthorized personal tokens are indistinguishable from absent tokens."""
         registry = LocalRegistry()
 
         # Register private token
@@ -341,5 +369,27 @@ class TestQueryResult:
         result = registry.find("user.alice.**", auth)
 
         assert len(result.tokens) == 0
-        assert result.redacted_count == 1
-        assert result.scope_authorized is False
+        assert result.redacted_count == 0
+        assert result.total_count == 0
+        assert result.scope_authorized is True
+
+    @pytest.mark.parametrize("tier", [PrivacyTier.PERSONAL, PrivacyTier.PSEUDONYMOUS])
+    @pytest.mark.parametrize(
+        "pattern",
+        ["user.**", "**.secret", "user.*.secret", "user.**.secret", "user.**.**.secret", "user.*.**"],
+    )
+    @pytest.mark.parametrize("limit", [1, 10])
+    def test_hidden_entries_do_not_change_wildcard_results(self, tier, pattern, limit):
+        plain, with_hidden = LocalRegistry(), LocalRegistry()
+        hidden = Token.parse("user.a.private.secret")
+        # Creating the a branch early must not reorder visible pagination.
+        with_hidden.register(hidden, privacy_tier=tier, owner_id="owner")
+        for name in ("user.z.secret", "user.a.secret"):
+            token = Token.parse(name)
+            plain.register(token)
+            with_hidden.register(token)
+        auth = create_authorization(requester_id="stranger")
+        assert with_hidden.find(pattern, auth, max_results=limit) == plain.find(
+            pattern, auth, max_results=limit
+        )
+        assert with_hidden.exists(hidden)
