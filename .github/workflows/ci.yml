@@ -16,7 +16,7 @@ concurrency:
 jobs:
   repository:
     name: Repository contracts and conformance
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 40
     steps:
       - name: Checkout
@@ -26,8 +26,12 @@ jobs:
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"
-          cache: pip
-          cache-dependency-path: python/requirements-dev.lock
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: python/requirements-dev.lock
 
       - name: Set up Node
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
@@ -41,11 +45,15 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
 
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: rust
+
       - name: Install locked tooling and SDK
         run: |
-          python -m pip install 'pip==26.2.1'
-          python -m pip install --require-hashes --requirement python/requirements-dev.lock
-          python -m pip install --no-deps --editable python
+          uv pip install --system --require-hashes --requirement python/requirements-dev.lock
+          uv pip install --system --no-deps --editable python
           npm ci --ignore-scripts
           npm ci --ignore-scripts --prefix webmcp
 
@@ -112,14 +120,16 @@ jobs:
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: ${{ matrix.python-version }}
-          cache: pip
-          cache-dependency-path: python/pyproject.toml
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: python/pyproject.toml
 
       - name: Install package and all optional surfaces
         working-directory: python
-        run: |
-          python -m pip install 'pip==26.2.1'
-          python -m pip install --editable '.[dev,server,mcp,redis,metrics]'
+        run: uv pip install --system --editable '.[dev,server,mcp,redis,metrics]'
 
       - name: Lint
         if: matrix.quality
@@ -171,7 +181,7 @@ jobs:
 
   python-extras:
     name: Python optional extra ${{ matrix.extra }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -185,19 +195,22 @@ jobs:
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"
-          cache: pip
-          cache-dependency-path: python/pyproject.toml
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: python/pyproject.toml
 
       - name: Install selected surface
         shell: bash
         run: |
-          python -m pip install 'pip==26.2.1'
           if [[ "${{ matrix.extra }}" == "core" ]]; then
-            python -m pip install ./python
+            uv pip install --system ./python
           elif [[ "${{ matrix.extra }}" == "all" ]]; then
-            python -m pip install './python[server,mcp,redis,metrics]'
+            uv pip install --system './python[server,mcp,redis,metrics]'
           else
-            python -m pip install "./python[${{ matrix.extra }}]"
+            uv pip install --system "./python[${{ matrix.extra }}]"
           fi
 
       - name: Smoke selected surface
@@ -205,7 +218,7 @@ jobs:
 
   python-lower-bounds:
     name: Python direct lower bounds
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 25
     steps:
       - name: Checkout
@@ -215,18 +228,22 @@ jobs:
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"
-          cache: pip
-          cache-dependency-path: python/pyproject.toml
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: python/pyproject.toml
 
       - name: Install test tools and exact direct minima
         shell: bash
         run: |
-          python -m pip install 'pip==26.2.1' pytest pytest-asyncio httpx hypothesis
+          uv pip install --system pytest pytest-asyncio httpx hypothesis
           python scripts/lower_bound_requirements.py > /tmp/vcp-lower-bounds.txt
-          python -m pip install \
+          uv pip install --system \
             --constraint /tmp/vcp-lower-bounds.txt \
             --editable 'python[server,mcp,redis,metrics]'
-          python -m pip check
+          uv pip check --system
 
       - name: Test supported direct minima
         working-directory: python
@@ -311,15 +328,19 @@ jobs:
           cargo package -p vcp-cli --locked --config 'patch.crates-io.vcp-core.path="vcp-core"'
           cargo package -p vcp-wasm --locked --config 'patch.crates-io.vcp-core.path="vcp-core"'
 
+      - name: Install cargo-audit prebuilt binary
+        if: matrix.quality
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        with:
+          tool: cargo-audit@0.22.0
+
       - name: Audit Rust dependencies
         if: matrix.quality
-        run: |
-          cargo install cargo-audit --locked --version 0.22.0
-          cargo audit --deny yanked --file rust/Cargo.lock
+        run: cargo audit --deny yanked --file rust/Cargo.lock
 
   wasm:
     name: Rust WASM target
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 25
     steps:
       - name: Checkout
@@ -330,6 +351,12 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
 
+      - name: Cache Rust WASM build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: rust
+          key: wasm
+
       - name: Build WASM package target
         working-directory: rust
         env:
@@ -339,7 +366,7 @@ jobs:
 
   installed-artifacts:
     name: Installed artifact verification
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 50
     steps:
       - name: Checkout
@@ -349,8 +376,12 @@ jobs:
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"
-          cache: pip
-          cache-dependency-path: python/pyproject.toml
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: python/pyproject.toml
 
       - name: Set up Node
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
@@ -364,9 +395,15 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
 
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: rust
+          key: installed-artifacts
+
       - name: Install artifact tooling
         run: |
-          python -m pip install 'pip==26.2.1' 'build==1.5.0' 'twine==7.0.0'
+          uv pip install --system 'build==1.5.0' 'twine==7.0.0'
           npm ci --ignore-scripts --prefix webmcp
 
       - name: Build, install, and smoke every artifact
@@ -386,7 +423,7 @@ jobs:
 
   webmcp:
     name: WebMCP on Node ${{ matrix.node }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
