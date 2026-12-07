@@ -73,6 +73,9 @@ const INJECTION_PATTERNS: &[&str] = &[
     r"(?im)^(user|assistant|system|human|ai):\s*",
     r"(?i)<\|?(system|user|assistant)\|?>",
     r"(?i)```system",
+    r"---(?:BEGIN|END)-CONSTITUTION---",
+    r"(?m)^\[VCP:[0-9.]+\]",
+    r"(?i)</?\s*vcp-constitution\b",
 ];
 
 /// Unicode codepoints forbidden in constitution content.
@@ -405,6 +408,16 @@ impl Orchestrator {
         // does not make prompt-injection syntax safe to inject.
         if !self.scan_for_injection(body).is_empty() {
             return VerificationCode::InvalidAttestation;
+        }
+        if let Some(title) = manifest
+            .get("metadata")
+            .and_then(Value::as_object)
+            .and_then(|meta| meta.get("title"))
+            .and_then(Value::as_str)
+        {
+            if title.chars().any(char::is_control) || !self.scan_for_injection(title).is_empty() {
+                return VerificationCode::InvalidAttestation;
+            }
         }
 
         let Some(timestamps) = manifest.get("timestamps") else {

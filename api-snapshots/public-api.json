@@ -14,9 +14,9 @@
     "schemas/vcp-manifest-v2.schema.json": "0a193631070b724793b0cb72f102d7f82b21c7c8131856981710cf8e6a6aaeac",
     "schemas/vcp-messaging-v2.0.schema.json": "128e7f36e539f420668565c49e8b7c2fbd5fbb467510fb871b170619fd99d6b0",
     "schemas/vcp-semantics-csm1.schema.json": "625f3267fa897695476053299d77285409b99855a22c26e9842001b664f795eb",
-    "webmcp/src/agent.ts": "88e11aa6c571da35d8a837dfbf1bb4812a833d04b7835aafdf3b6f12e9a07853",
+    "webmcp/src/agent.ts": "c45be3c7ca70036d0b40314511665a044dfb324683d633a7ac9a584e229fe35a",
     "webmcp/src/extensions/consensus.ts": "b3313d0071f2cede8b977bd2822b04bf7e9096ed6a076834565d6d27c73f3785",
-    "webmcp/src/extensions/context.ts": "f5b7d582028fc90c8d2520802d7c1bee37c374872e8ee45bb5b17b41b203e3a5",
+    "webmcp/src/extensions/context.ts": "70d7747cf75bda11f93e666fa57667da6c5e9c6f02b52281282ae2dca9567572",
     "webmcp/src/extensions/index.ts": "7bd92d0e5a73c2b57f819aa7f47447786730b9fc7acaaddc072086d63c4d6da7",
     "webmcp/src/extensions/negotiation.ts": "e21a8f65289bfa295b26bb809cab16123319a382f28bb51ab944882ed2fe25c6",
     "webmcp/src/extensions/personal.ts": "5be23f9a63ab543d3171272fbf0ef5df880d5291eb722508f37cfa6032d4915c",
@@ -26,7 +26,7 @@
     "webmcp/src/index.ts": "2889e01a29cefe4119cdf51c3d5bdf424fe30959c76f47cc3b97ff7318bb76f1",
     "webmcp/src/polyfill.ts": "8ce5b911247b1e34a0eb1d0a2449aa4620a8735b86110943b3e6c79b11099359",
     "webmcp/src/registration.ts": "05fcb7ff1b8d04a55938097a1e0ee89c9e74bdac1b15873047e3900489d787ce",
-    "webmcp/src/tools.ts": "bf8043bb37e50c227324464bc9d6bea182bf5efda190021014b8acddee0cabfd",
+    "webmcp/src/tools.ts": "01f7da3e4d22445a718b8e2e6c23efafa693eedc64a0fb26ea45b01c62b3d9c5",
     "webmcp/src/types.ts": "224f4a5d6e21d262a319a85f960a69e2e9687f84414d36f3410930d413e05dee"
   },
   "surfaces": {

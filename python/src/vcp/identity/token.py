@@ -31,6 +31,7 @@ if TYPE_CHECKING:
 
 MAX_RAW_TOKEN_LENGTH = 4096
 MAX_IDENTITY_URI_LENGTH = 518
+MAX_GLOB_SEGMENTS = 64
 _DOMAIN_LABEL_PATTERN = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
 _NUMERIC_VERSION_PATTERN = re.compile(
     r"(?P<prefix>[\^~]?)(?P<major>[0-9]{1,5})\."
@@ -40,21 +41,34 @@ _NUMERIC_VERSION_PATTERN = re.compile(
 
 
 def _glob_match(parts: tuple[str, ...], segments: tuple[str, ...]) -> bool:
-    """Match dotted glob ``parts`` against ``segments``.
+    """Match dotted glob ``parts`` against ``segments`` in O(P * S) time.
 
     ``*`` matches exactly one segment; ``**`` matches zero or more segments
     and may appear more than once in a pattern.
     """
-    if not parts:
-        return not segments
-    head, rest = parts[0], parts[1:]
-    if head == "**":
-        return any(_glob_match(rest, segments[i:]) for i in range(len(segments) + 1))
-    if not segments:
-        return False
-    if head != "*" and head != segments[0]:
-        return False
-    return _glob_match(rest, segments[1:])
+    collapsed: list[str] = []
+    for part in parts:
+        if part == "**" and collapsed and collapsed[-1] == "**":
+            continue
+        collapsed.append(part)
+
+    n_segs = len(segments)
+    dp = [False] * (n_segs + 1)
+    dp[0] = True
+
+    for pat in collapsed:
+        if pat == "**":
+            for j in range(1, n_segs + 1):
+                if dp[j - 1]:
+                    dp[j] = True
+        else:
+            next_dp = [False] * (n_segs + 1)
+            for j in range(n_segs):
+                if dp[j] and (pat == "*" or pat == segments[j]):
+                    next_dp[j + 1] = True
+            dp = next_dp
+
+    return dp[n_segs]
 
 
 def _canonical_version(version: str) -> str:
@@ -446,7 +460,11 @@ class Token:
         Returns:
             True if token matches pattern
         """
+        if not isinstance(pattern, str) or not pattern or len(pattern) > MAX_RAW_TOKEN_LENGTH:
+            return False
         parts = pattern.split(".")
+        if len(parts) > MAX_GLOB_SEGMENTS or any(not p for p in parts):
+            return False
 
         # Handle ** (match any number of segments, possibly several times)
         if "**" in parts:
