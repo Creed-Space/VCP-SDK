@@ -4,6 +4,7 @@ VCP Injection Module
 Formats verified bundles for LLM injection.
 """
 
+import html
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -32,6 +33,38 @@ class InjectionOptions:
 
 
 _CONTENT_HASH_RE = re.compile(r"^sha256:([0-9a-f]{64})$")
+_HEADER_DELIMITER_RE = re.compile(
+    r"---(?:BEGIN|END)-CONSTITUTION---|</?\s*vcp-constitution\b",
+    re.IGNORECASE,
+)
+_FORBIDDEN_HEADER_CHARS = frozenset(
+    {
+        "\u202a",
+        "\u202b",
+        "\u202c",
+        "\u202d",
+        "\u202e",
+        "\u2066",
+        "\u2067",
+        "\u2068",
+        "\u2069",
+        "\u200b",
+        "\u200c",
+        "\u200d",
+        "\ufeff",
+    }
+)
+
+
+def _sanitize_header_field(value: object, field_name: str) -> str:
+    """Validate single-line prompt header fields against control/delimiter injection."""
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"{field_name} must be a non-empty string")
+    if any(
+        ord(ch) < 32 or ord(ch) == 127 or ch in _FORBIDDEN_HEADER_CHARS for ch in value
+    ) or _HEADER_DELIMITER_RE.search(value):
+        raise ValueError(f"{field_name} contains unsafe control or delimiter characters")
+    return value
 
 
 def _validated_inputs(
@@ -128,9 +161,13 @@ def _format_header_delimited(
         f"{hash_value[: options.hash_prefix_length]}...{hash_value[-options.hash_suffix_length :]}"
     )
 
+    vcp_version = _sanitize_header_field(manifest.vcp_version, "manifest.vcp_version")
+    bundle_id = _sanitize_header_field(manifest.bundle.id, "manifest.bundle.id")
+    bundle_version = _sanitize_header_field(manifest.bundle.version, "manifest.bundle.version")
+
     lines = [
-        f"[VCP:{manifest.vcp_version}]",
-        f"[ID:{manifest.bundle.id}@{manifest.bundle.version}]",
+        f"[VCP:{vcp_version}]",
+        f"[ID:{bundle_id}@{bundle_version}]",
         f"[HASH:{hash_display}]",
     ]
 
@@ -139,8 +176,15 @@ def _format_header_delimited(
 
     if options.include_attestation:
         attestation = manifest.safety_attestation
-        att_type = attestation.attestation_type.value
-        lines.append(f"[ATTESTED:{att_type}:{attestation.auditor}]")
+        att_type = _sanitize_header_field(
+            attestation.attestation_type.value,
+            "manifest.safety_attestation.attestation_type",
+        )
+        auditor = _sanitize_header_field(
+            attestation.auditor,
+            "manifest.safety_attestation.auditor",
+        )
+        lines.append(f"[ATTESTED:{att_type}:{auditor}]")
 
     lines.append(f"[VERIFIED:{_verified_timestamp(verified_at)}]")
     lines.append("---BEGIN-CONSTITUTION---")
@@ -162,11 +206,23 @@ def _format_xml_tagged(
     hash_display = (
         f"{hash_value[: options.hash_prefix_length]}...{hash_value[-options.hash_suffix_length :]}"
     )
+    vcp_version = html.escape(
+        _sanitize_header_field(manifest.vcp_version, "manifest.vcp_version"),
+        quote=True,
+    )
+    bundle_id = html.escape(
+        _sanitize_header_field(manifest.bundle.id, "manifest.bundle.id"),
+        quote=True,
+    )
+    bundle_version = html.escape(
+        _sanitize_header_field(manifest.bundle.version, "manifest.bundle.version"),
+        quote=True,
+    )
 
     attrs = [
-        f'version="{manifest.vcp_version}"',
-        f'id="{manifest.bundle.id}"',
-        f'bundle_version="{manifest.bundle.version}"',
+        f'version="{vcp_version}"',
+        f'id="{bundle_id}"',
+        f'bundle_version="{bundle_version}"',
         f'hash="{hash_display}"',
     ]
 
@@ -175,9 +231,22 @@ def _format_xml_tagged(
 
     if options.include_attestation:
         attestation = manifest.safety_attestation
-        att_type = attestation.attestation_type.value
+        att_type = html.escape(
+            _sanitize_header_field(
+                attestation.attestation_type.value,
+                "manifest.safety_attestation.attestation_type",
+            ),
+            quote=True,
+        )
+        auditor = html.escape(
+            _sanitize_header_field(
+                attestation.auditor,
+                "manifest.safety_attestation.auditor",
+            ),
+            quote=True,
+        )
         attrs.append(f'attestation="{att_type}"')
-        attrs.append(f'auditor="{attestation.auditor}"')
+        attrs.append(f'auditor="{auditor}"')
 
     attrs.append(f'verified="{_verified_timestamp(verified_at)}"')
 
@@ -195,8 +264,10 @@ def _format_minimal(
     manifest = bundle.manifest
 
     hash_value = _content_hash_value(bundle)[:8]
+    bundle_id = _sanitize_header_field(manifest.bundle.id, "manifest.bundle.id")
+    bundle_version = _sanitize_header_field(manifest.bundle.version, "manifest.bundle.version")
 
-    header = f"# Constitution: {manifest.bundle.id}@{manifest.bundle.version} [{hash_value}]"
+    header = f"# Constitution: {bundle_id}@{bundle_version} [{hash_value}]"
 
     return f"{header}\n\n{bundle.content.rstrip()}"
 
@@ -238,7 +309,7 @@ def format_multi_constitution_injection(
     versions = {bundle.manifest.vcp_version for bundle in bundles}
     if len(versions) != 1:
         raise ValueError("all bundles in a composition must use the same VCP version")
-    protocol_version = versions.pop()
+    protocol_version = _sanitize_header_field(versions.pop(), "manifest.vcp_version")
 
     lines = [
         f"[VCP:{protocol_version}]",
@@ -252,7 +323,9 @@ def format_multi_constitution_injection(
         layer = manifest.composition.layer if manifest.composition else i
         hash_value = _content_hash_value(bundle)
         hash_short = f"{hash_value[:8]}...{hash_value[-4:]}"
-        lines.append(f"[LAYER:{layer}:{manifest.bundle.id}@{manifest.bundle.version}:{hash_short}]")
+        bundle_id = _sanitize_header_field(manifest.bundle.id, "manifest.bundle.id")
+        bundle_version = _sanitize_header_field(manifest.bundle.version, "manifest.bundle.version")
+        lines.append(f"[LAYER:{layer}:{bundle_id}@{bundle_version}:{hash_short}]")
 
     # Precedence (higher layer overrides lower)
     layers = [
@@ -271,7 +344,12 @@ def format_multi_constitution_injection(
         layer = manifest.composition.layer if manifest.composition else i
         mode = manifest.composition.mode.value if manifest.composition else "extend"
 
-        title = manifest.metadata.get("title", manifest.bundle.id)
+        raw_title = (
+            manifest.metadata.get("title", manifest.bundle.id)
+            if isinstance(manifest.metadata, dict)
+            else manifest.bundle.id
+        )
+        title = _sanitize_header_field(raw_title, "manifest.metadata.title")
         lines.append(f"\n## Layer {layer}: {title} ({mode.upper()})")
         lines.append(bundle.content.rstrip())
 

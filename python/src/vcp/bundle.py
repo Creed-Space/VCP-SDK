@@ -31,6 +31,7 @@ from .types import (
     Scope,
     Signature,
     Timestamps,
+    TokenType,
 )
 
 _ATTESTATION_SIGNED_FIELDS = (
@@ -64,6 +65,7 @@ def _parse_utc_datetime(value: Any, field_name: str) -> datetime:
 
 
 _MANIFEST_TOKENIZERS = frozenset({"cl100k_base", "p50k_base", "r50k_base", "gpt2"})
+_MANIFEST_TOKEN_TYPES = frozenset(token_type.value for token_type in TokenType)
 
 
 def _validate_manifest_shape(data: dict[str, Any]) -> None:
@@ -77,6 +79,10 @@ def _validate_manifest_shape(data: dict[str, Any]) -> None:
         raise ValueError("manifest must be an object")
     if data.get("vcp_version") != "2.0":
         raise ValueError("manifest.vcp_version must be '2.0'")
+    if "token_type" in data and (
+        not isinstance(data["token_type"], str) or data["token_type"] not in _MANIFEST_TOKEN_TYPES
+    ):
+        raise ValueError("manifest.token_type must be a supported token type")
     sections = {
         "bundle": ("id", "version", "content_hash"),
         "issuer": ("id", "public_key", "key_id"),
@@ -105,6 +111,9 @@ def _validate_manifest_shape(data: dict[str, Any]) -> None:
         raise ValueError("manifest.budget.tokenizer must be a supported tokenizer")
     if not isinstance(data["signature"].get("signed_fields"), list):
         raise ValueError("manifest.signature.signed_fields must be an array")
+    for optional_section in ("scope", "composition", "revocation", "metadata"):
+        if optional_section in data and not isinstance(data[optional_section], dict):
+            raise ValueError(f"manifest.{optional_section} must be an object")
 
 
 @dataclass
@@ -122,6 +131,12 @@ class Manifest:
     composition: Composition | None = None
     revocation: dict[str, Any] | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
+    token_type: str | None = None
+    _explicit_empty_fields: frozenset[str] = field(
+        default=frozenset(),
+        repr=False,
+        compare=False,
+    )
 
     def to_dict(self) -> dict[str, Any]:
         """Convert manifest to dictionary."""
@@ -162,6 +177,9 @@ class Manifest:
             },
         }
 
+        if self.token_type is not None:
+            result["token_type"] = self.token_type
+
         sig_dict: dict[str, Any] = {
             "algorithm": self.signature.algorithm,
             "value": self.signature.value,
@@ -173,8 +191,8 @@ class Manifest:
             sig_dict["signers"] = self.signature.signers
         result["signature"] = sig_dict
 
-        if self.scope:
-            result["scope"] = {
+        if self.scope is not None:
+            scope_dict = {
                 k: v
                 for k, v in {
                     "model_families": self.scope.model_families or None,
@@ -186,8 +204,10 @@ class Manifest:
                 }.items()
                 if v
             }
+            if scope_dict or "scope" in self._explicit_empty_fields:
+                result["scope"] = scope_dict
 
-        if self.composition:
+        if self.composition is not None:
             result["composition"] = {
                 "layer": self.composition.layer,
                 "mode": self.composition.mode.value,
@@ -195,10 +215,12 @@ class Manifest:
                 "requires": self.composition.requires,
             }
 
-        if self.revocation:
+        if self.revocation is not None and (
+            self.revocation or "revocation" in self._explicit_empty_fields
+        ):
             result["revocation"] = self.revocation
 
-        if self.metadata:
+        if self.metadata or "metadata" in self._explicit_empty_fields:
             result["metadata"] = self.metadata
 
         return result
@@ -254,7 +276,7 @@ class Manifest:
         )
 
         scope = None
-        if "scope" in data:
+        if isinstance(data.get("scope"), dict):
             scope = Scope(
                 model_families=data["scope"].get("model_families", []),
                 purposes=data["scope"].get("purposes", []),
@@ -265,13 +287,22 @@ class Manifest:
             )
 
         composition = None
-        if "composition" in data:
+        if isinstance(data.get("composition"), dict):
             composition = Composition(
                 layer=data["composition"].get("layer", 2),
                 mode=CompositionMode(data["composition"].get("mode", "extend")),
                 conflicts_with=data["composition"].get("conflicts_with", []),
                 requires=data["composition"].get("requires", []),
             )
+
+        explicit_empty = frozenset(
+            name
+            for name in ("scope", "revocation", "metadata")
+            if isinstance(data.get(name), dict) and not data[name]
+        )
+
+        raw_metadata = data.get("metadata")
+        metadata: dict[str, Any] = dict(raw_metadata) if isinstance(raw_metadata, dict) else {}
 
         return cls(
             vcp_version=data["vcp_version"],
@@ -284,7 +315,9 @@ class Manifest:
             scope=scope,
             composition=composition,
             revocation=data.get("revocation"),
-            metadata=data.get("metadata", {}),
+            metadata=metadata,
+            token_type=data.get("token_type"),
+            _explicit_empty_fields=explicit_empty,
         )
 
 
@@ -309,6 +342,12 @@ class Bundle:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "Bundle":
         """Parse bundle from dictionary."""
+        if not isinstance(data, dict):
+            raise ValueError("Bundle must be an object")
+        if "manifest" not in data or "content" not in data:
+            raise ValueError("Bundle requires 'manifest' and 'content' fields")
+        if not isinstance(data["content"], str):
+            raise ValueError("Bundle content must be a string")
         return cls(
             manifest=Manifest.from_dict(data["manifest"]),
             content=data["content"],

@@ -359,7 +359,7 @@ function snapshotTransmissionSummary(value: unknown): TransmissionSummary {
 					`transmission summary ${name}[${index}] must be a string of at most 4096 characters`,
 				);
 			}
-			return entry;
+			return entry.replace(/[\r\n]+/g, ' ');
 		});
 	}
 	return result;
@@ -664,6 +664,15 @@ function createSummaryTool(config: VCPWebMCPConfig): WebMCPToolDefinition | null
 				if (!isRecord(args.vcp_context)) return errorResult('vcp_context must be an object');
 
 				try {
+					let serialized: string;
+					try {
+						serialized = JSON.stringify(args.vcp_context);
+					} catch {
+						return errorResult('vcp_context must be JSON-serializable');
+					}
+					if (byteLength(serialized) > MAX_TOOL_TEXT_BYTES) {
+						return errorResult('vcp_context exceeds 1 MiB limit');
+					}
 					const summary = snapshotTransmissionSummary(getSummary(args.vcp_context));
 					const lines = [
 						'## VCP Transmission Summary',

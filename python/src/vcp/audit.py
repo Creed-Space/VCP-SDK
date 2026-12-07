@@ -429,6 +429,77 @@ class AuditLogger:
 
         return entry
 
+    def log_enforcement(
+        self,
+        *,
+        final_decision: str,
+        plugin_decisions: list[str],
+        duration_ms: int,
+        bundle: Any = None,
+        session_id: str | None = None,
+    ) -> AuditEntry:
+        """Log a PDP policy enforcement decision."""
+        manifest = getattr(bundle, "manifest", None) if bundle is not None else None
+        bundle_info = getattr(manifest, "bundle", None)
+        issuer_info = getattr(manifest, "issuer", None)
+        budget_info = getattr(manifest, "budget", None)
+
+        raw_bundle_id = getattr(bundle_info, "id", None)
+        bundle_id_hash = (
+            self._hash(raw_bundle_id) if isinstance(raw_bundle_id, str) and raw_bundle_id else "n/a"
+        )
+        raw_content_hash = getattr(bundle_info, "content_hash", None)
+        content_hash = (
+            raw_content_hash if isinstance(raw_content_hash, str) and raw_content_hash else "n/a"
+        )
+        raw_issuer_id = getattr(issuer_info, "id", None)
+        issuer_hash = (
+            self._hash(raw_issuer_id) if isinstance(raw_issuer_id, str) and raw_issuer_id else "n/a"
+        )
+        raw_version = getattr(bundle_info, "version", None)
+        version = raw_version if isinstance(raw_version, str) and raw_version else "n/a"
+        raw_tokens = getattr(budget_info, "token_count", None)
+        token_count = (
+            raw_tokens
+            if isinstance(raw_tokens, int)
+            and not isinstance(raw_tokens, bool)
+            and self.level in (AuditLevel.FULL, AuditLevel.DIAGNOSTIC)
+            else None
+        )
+        raw_content = getattr(bundle, "content", None)
+        content_preview = (
+            raw_content[:100]
+            if isinstance(raw_content, str) and self.level == AuditLevel.DIAGNOSTIC
+            else None
+        )
+
+        entry = AuditEntry(
+            timestamp=datetime.now(timezone.utc),
+            session_id_hash=(self._hash(session_id) if session_id else "redacted"),
+            verification_result=f"PDP_{final_decision}",
+            checks_passed=list(plugin_decisions),
+            bundle_id_hash=bundle_id_hash,
+            content_hash=content_hash,
+            issuer_hash=issuer_hash,
+            version=version,
+            manifest_signature="n/a",
+            audit_level=self.level,
+            duration_ms=(
+                duration_ms if self.level in (AuditLevel.FULL, AuditLevel.DIAGNOSTIC) else None
+            ),
+            token_count=token_count,
+            content_preview=content_preview,
+        )
+
+        with self._lock:
+            self._entries.append(entry)
+        vcp_audit_events_total.labels(event_type="enforcement").inc()
+
+        if self._log_callback:
+            self._log_callback(entry)
+
+        return entry
+
     def clear(self) -> None:
         """Clear stored entries."""
         with self._lock:

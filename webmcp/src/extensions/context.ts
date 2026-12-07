@@ -288,10 +288,21 @@ export interface PersonalState {
   readonly intensity: number | null;
 }
 
+const TRAILING_INTEGER_INTENSITY_RE = /:[+-]?\d+\s*$/;
+
 export function makePersonalState(
   value: string,
   intensity: number | null = null,
 ): PersonalState {
+  if (typeof value !== 'string' || value.length === 0) {
+    throw new TypeError('PersonalState value must be a non-empty string');
+  }
+  if (value.includes(DIM_SEPARATOR) || value.includes(PERSONAL_SEPARATOR)) {
+    throw new TypeError('PersonalState value must not contain wire-format separators');
+  }
+  if (intensity === null && TRAILING_INTEGER_INTENSITY_RE.test(value)) {
+    throw new TypeError('PersonalState value has an ambiguous trailing integer intensity');
+  }
   if (intensity !== null && (intensity < 1 || intensity > 5 || !Number.isInteger(intensity))) {
     throw new RangeError(
       `PersonalState intensity must be an integer 1-5 or null, got ${String(intensity)}`,
@@ -309,7 +320,7 @@ export function encodePersonalState(state: PersonalState): string {
 
 export function decodePersonalState(segment: string): PersonalState {
   const idx = segment.lastIndexOf(INTENSITY_SEPARATOR);
-  if (idx === -1) {
+  if (idx <= 0) {
     return { value: segment, intensity: null };
   }
   const raw = segment.slice(idx + 1);
@@ -417,6 +428,10 @@ export function decodeContext(encoded: string): VCPContext {
   if (sepIdx !== -1) {
     sitPart = encoded.slice(0, sepIdx);
     perPart = encoded.slice(sepIdx + PERSONAL_SEPARATOR.length);
+    const extraSep = perPart.indexOf(PERSONAL_SEPARATOR);
+    if (extraSep !== -1) {
+      perPart = perPart.slice(0, extraSep);
+    }
   }
 
   const situational: Partial<Record<SituationalDimension, string[]>> = {};
@@ -483,17 +498,26 @@ export function contextToJSON(ctx: VCPContext): VCPContextJSON {
 }
 
 export function contextFromJSON(data: unknown): VCPContext {
-  if (!data || typeof data !== 'object') return emptyContext();
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return emptyContext();
   const obj = data as Record<string, unknown>;
   const situational: Partial<Record<SituationalDimension, string[]>> = {};
   const personal: Partial<Record<PersonalStateDimension, PersonalState>> = {};
 
   // Accept v3.2 nested shape or legacy flat shape.
-  const sitSrc = (obj.situational && typeof obj.situational === 'object'
-    ? (obj.situational as Record<string, unknown>)
+  const hasNestedBands = Object.hasOwn(obj, 'situational') || Object.hasOwn(obj, 'personal');
+  if (hasNestedBands) {
+    if (obj.situational !== undefined && (typeof obj.situational !== 'object' || obj.situational === null || Array.isArray(obj.situational))) {
+      throw new TypeError('situational context field must be an object');
+    }
+    if (obj.personal !== undefined && (typeof obj.personal !== 'object' || obj.personal === null || Array.isArray(obj.personal))) {
+      throw new TypeError('personal context field must be an object');
+    }
+  }
+  const sitSrc = (hasNestedBands
+    ? ((obj.situational as Record<string, unknown> | undefined) ?? {})
     : obj) as Record<string, unknown>;
   const perSrc =
-    obj.personal && typeof obj.personal === 'object'
+    hasNestedBands && obj.personal
       ? (obj.personal as Record<string, unknown>)
       : {};
 
@@ -510,8 +534,11 @@ export function contextFromJSON(data: unknown): VCPContext {
     if (!raw) continue;
     if (typeof raw === 'string') {
       personal[dim] = decodePersonalState(raw);
-    } else if (typeof raw === 'object') {
+    } else if (typeof raw === 'object' && !Array.isArray(raw)) {
       const { value, intensity } = raw as { value?: unknown; intensity?: unknown };
+      if (intensity !== undefined && intensity !== null && typeof intensity !== 'number') {
+        throw new TypeError(`personal.${dim}.intensity must be a number or null`);
+      }
       if (typeof value === 'string') {
         personal[dim] = makePersonalState(
           value,

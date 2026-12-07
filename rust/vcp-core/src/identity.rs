@@ -45,6 +45,8 @@ const MAX_SEGMENT_LEN: usize = 32;
 const MIN_SEGMENTS: usize = 3;
 /// Maximum number of dot-separated segments.
 const MAX_SEGMENTS: usize = 10;
+/// Maximum number of dot-separated segments in a wildcard pattern.
+const MAX_GLOB_SEGMENTS: usize = 64;
 
 /// Semantic version triplet `major.minor.patch`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -602,32 +604,48 @@ impl VcpToken {
     /// Check whether this token matches a glob-like pattern.
     ///
     /// Supports `*` as a single-segment wildcard and `**` as a
-    /// multi-segment wildcard.
+    /// multi-segment wildcard (which may appear multiple times).
     pub fn matches_pattern(&self, pattern: &str) -> bool {
+        if pattern.is_empty() || pattern.len() > MAX_CANONICALIZATION_INPUT_LENGTH {
+            return false;
+        }
         let parts: Vec<&str> = pattern.split('.').collect();
+        if parts.len() > MAX_GLOB_SEGMENTS || parts.iter().any(|p| p.is_empty()) {
+            return false;
+        }
 
-        if let Some(star_idx) = parts.iter().position(|p| *p == "**") {
-            let prefix = &parts[..star_idx];
-            let suffix = &parts[star_idx + 1..];
-
-            if self.segments.len() < prefix.len() + suffix.len() {
-                return false;
+        if parts.contains(&"**") {
+            let mut collapsed: Vec<&str> = Vec::with_capacity(parts.len());
+            for part in parts {
+                if part == "**" && collapsed.last().copied() == Some("**") {
+                    continue;
+                }
+                collapsed.push(part);
             }
 
-            for (i, p) in prefix.iter().enumerate() {
-                if *p != "*" && *p != self.segments[i] {
-                    return false;
+            let n_segs = self.segments.len();
+            let mut dp = vec![false; n_segs + 1];
+            dp[0] = true;
+
+            for pat in collapsed {
+                if pat == "**" {
+                    for j in 1..=n_segs {
+                        if dp[j - 1] {
+                            dp[j] = true;
+                        }
+                    }
+                } else {
+                    let mut next_dp = vec![false; n_segs + 1];
+                    for j in 0..n_segs {
+                        if dp[j] && (pat == "*" || pat == self.segments[j]) {
+                            next_dp[j + 1] = true;
+                        }
+                    }
+                    dp = next_dp;
                 }
             }
 
-            for (i, p) in suffix.iter().enumerate() {
-                let seg_idx = self.segments.len() - suffix.len() + i;
-                if *p != "*" && *p != self.segments[seg_idx] {
-                    return false;
-                }
-            }
-
-            return true;
+            return dp[n_segs];
         }
 
         if parts.len() != self.segments.len() {

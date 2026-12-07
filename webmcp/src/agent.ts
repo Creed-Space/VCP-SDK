@@ -251,6 +251,54 @@ const NEGOTIATION_KEYS: Record<
 	])
 };
 
+const OPTIONAL_ARTIFACT_KEYS: Record<AgentArtifact['kind'], ReadonlySet<string>> = {
+	situation_view: new Set(),
+	action_intent: new Set(),
+	execution_receipt: new Set(['provider_ref', 'reconcile_ref']),
+	accretion_candidate: new Set(['expires_at']),
+	promotion_record: new Set(['expires_at']),
+};
+
+const DIGEST_PATTERN = /^sha256:[a-f0-9]{64}$/;
+
+const EFFECT_CLASSES = new Set<EffectClass>([
+	'pure_local',
+	'state_read',
+	'sensitive_egress',
+	'reversible_write',
+	'communication',
+	'financial',
+	'legal',
+	'physical',
+]);
+
+const EFFECT_STATUSES = new Set<ExecutionReceipt['effect_status']>([
+	'none',
+	'accepted',
+	'observed',
+	'failed',
+	'possible',
+	'indeterminate',
+	'compensated',
+]);
+
+const BUDGET_COUNTER_KEYS = [
+	'wall_time_ms',
+	'tokens',
+	'external_calls',
+	'money_minor',
+	'human_interruptions',
+	'model_calls',
+	'local_compute_ms',
+	'bytes',
+	'sensitive_egress_bytes',
+	'privacy_units',
+	'risk_units',
+	'welfare_load_units',
+] as const;
+
+const BUDGET_ALL_KEYS = new Set<string>([...BUDGET_COUNTER_KEYS, 'reserve_fraction']);
+
 const PROFILE_IDS = new Set<AgentProfile>([
 	'observe@0.1.0',
 	'controlled@0.1.0',
@@ -262,6 +310,55 @@ function objectValue(input: unknown): Record<string, unknown> {
 		throw new TypeError('agent artifact must be an object');
 	}
 	return input as Record<string, unknown>;
+}
+
+function requireNonEmptyString(value: unknown, field: string): void {
+	if (typeof value !== 'string' || value.length === 0) {
+		throw new TypeError(`invalid ${field}`);
+	}
+}
+
+function requireDigest(value: unknown, field: string): void {
+	if (typeof value !== 'string' || !DIGEST_PATTERN.test(value)) {
+		throw new TypeError(`invalid ${field}`);
+	}
+}
+
+function requireStringArray(value: unknown, field: string): void {
+	if (!Array.isArray(value) || value.some((item) => typeof item !== 'string' || item.length === 0)) {
+		throw new TypeError(`${field} must be an array of non-empty strings`);
+	}
+}
+
+function requireOptionalNullableString(value: unknown, field: string): void {
+	if (value !== undefined && value !== null && (typeof value !== 'string' || value.length === 0)) {
+		throw new TypeError(`invalid ${field}`);
+	}
+}
+
+function validateResourceBudget(input: unknown, label: string): void {
+	if (typeof input !== 'object' || input === null || Array.isArray(input)) {
+		throw new TypeError(`${label} must be an object`);
+	}
+	const record = input as Record<string, unknown>;
+	for (const key of Object.keys(record)) {
+		if (!BUDGET_ALL_KEYS.has(key)) {
+			throw new TypeError(`undeclared ${label} field: ${key}`);
+		}
+	}
+	const reserve = record.reserve_fraction;
+	if (typeof reserve !== 'number' || !Number.isFinite(reserve) || reserve < 0 || reserve > 1) {
+		throw new TypeError(`invalid ${label}.reserve_fraction`);
+	}
+	for (const key of BUDGET_COUNTER_KEYS) {
+		if (!Object.hasOwn(record, key)) {
+			throw new TypeError(`missing required ${label}.${key}`);
+		}
+		const count = record[key];
+		if (count !== null && (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0)) {
+			throw new TypeError(`invalid ${label}.${key}`);
+		}
+	}
 }
 
 /** Parse a portable artifact without accepting undeclared authority fields. */
@@ -292,6 +389,14 @@ export function parseAgentRuntimeDocument(input: unknown): AgentRuntimeDocument 
 	for (const key of Object.keys(value)) {
 		if (!keys.has(key)) throw new TypeError(`undeclared field: ${key}`);
 	}
+	const optionalKeys = kind in OPTIONAL_ARTIFACT_KEYS
+		? OPTIONAL_ARTIFACT_KEYS[kind as AgentArtifact['kind']]
+		: new Set<string>();
+	for (const requiredKey of keys) {
+		if (!optionalKeys.has(requiredKey) && (!Object.hasOwn(value, requiredKey) || value[requiredKey] === undefined)) {
+			throw new TypeError(`missing required field: ${requiredKey}`);
+		}
+	}
 	if (value.version !== '0.1.0') {
 		throw new TypeError('unsupported agent artifact version');
 	}
@@ -307,22 +412,134 @@ export function parseAgentRuntimeDocument(input: unknown): AgentRuntimeDocument 
 		const selected = exactProfiles(value.selected, 'selected');
 		exactProfiles(value.unsupported_optional, 'unsupported_optional');
 		if (selected.length === 0) throw new TypeError('selected must not be empty');
-		if (
-			typeof value.capability_catalog_digest !== 'string' ||
-			!/^sha256:[a-f0-9]{64}$/.test(value.capability_catalog_digest)
-		) throw new TypeError('invalid capability catalog digest');
+		requireDigest(value.capability_catalog_digest, 'capability catalog digest');
 		if (!['cursor', 'stream', 'poll'].includes(String(value.event_binding))) {
 			throw new TypeError('invalid event binding');
 		}
 		for (const field of ['bootstrap_ref', 'principal_session_ref', 'expires_at'] as const) {
-			if (typeof value[field] !== 'string' || value[field].length === 0) {
-				throw new TypeError(`invalid ${field}`);
-			}
+			requireNonEmptyString(value[field], field);
 		}
 		return value as unknown as AgentRuntimeProfileAcknowledgement;
 	}
-	if (typeof value.digest !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(value.digest)) {
-		throw new TypeError('invalid artifact digest');
+	requireDigest(value.digest, 'artifact digest');
+	if (kind === 'situation_view') {
+		for (const field of ['situation_id', 'goal', 'principal_ref', 'normative_context_ref', 'as_of', 'cursor'] as const) {
+			requireNonEmptyString(value[field], field);
+		}
+		for (const field of [
+			'known_claim_refs',
+			'unknowns',
+			'conflict_refs',
+			'authority_refs',
+			'active_work_refs',
+			'control_operations',
+			'affordance_refs',
+		] as const) {
+			requireStringArray(value[field], field);
+		}
+		if (!Array.isArray(value.omissions)) {
+			throw new TypeError('omissions must be an array');
+		}
+		validateResourceBudget(value.budget, 'budget');
+		requireDigest(value.dependency_digest, 'dependency_digest');
+	} else if (kind === 'action_intent') {
+		for (const field of [
+			'intent_id',
+			'run_ref',
+			'step_ref',
+			'affordance_ref',
+			'destination',
+			'requested_at',
+			'idempotency_scope',
+			'requested_authority',
+		] as const) {
+			requireNonEmptyString(value[field], field);
+		}
+		for (const field of [
+			'arguments_digest',
+			'context_digest',
+			'policy_digest',
+			'descriptor_digest',
+			'schema_digest',
+			'situation_digest',
+		] as const) {
+			requireDigest(value[field], field);
+		}
+		if (typeof value.effect_class !== 'string' || !EFFECT_CLASSES.has(value.effect_class as EffectClass)) {
+			throw new TypeError('invalid effect_class');
+		}
+		requireStringArray(value.expected_postconditions, 'expected_postconditions');
+		validateResourceBudget(value.resource_ceiling, 'resource_ceiling');
+	} else if (kind === 'execution_receipt') {
+		for (const field of ['receipt_id', 'attempt_ref', 'observed_at'] as const) {
+			requireNonEmptyString(value[field], field);
+		}
+		if (
+			typeof value.effect_status !== 'string' ||
+			!EFFECT_STATUSES.has(value.effect_status as ExecutionReceipt['effect_status'])
+		) {
+			throw new TypeError('invalid effect_status');
+		}
+		requireStringArray(value.evidence_refs, 'evidence_refs');
+		requireOptionalNullableString(value.provider_ref, 'provider_ref');
+		requireOptionalNullableString(value.reconcile_ref, 'reconcile_ref');
+	} else if (kind === 'accretion_candidate') {
+		for (const field of [
+			'candidate_id',
+			'candidate_kind',
+			'validation_status',
+			'source_run_ref',
+			'sensitivity',
+			'revalidation',
+			'promotion_policy',
+			'rollback',
+			'quarantine_status',
+		] as const) {
+			requireNonEmptyString(value[field], field);
+		}
+		if (typeof value.review_required !== 'boolean') {
+			throw new TypeError('review_required must be a boolean');
+		}
+		if (
+			typeof value.confidence !== 'number' ||
+			!Number.isFinite(value.confidence) ||
+			value.confidence < 0 ||
+			value.confidence > 1
+		) {
+			throw new TypeError('invalid confidence');
+		}
+		if (typeof value.expected_utility !== 'number' || !Number.isFinite(value.expected_utility)) {
+			throw new TypeError('invalid expected_utility');
+		}
+		for (const field of [
+			'scope',
+			'provenance_refs',
+			'supporting_evidence_refs',
+			'contradicting_evidence_refs',
+			'invalidation_triggers',
+		] as const) {
+			requireStringArray(value[field], field);
+		}
+		requireOptionalNullableString(value.expires_at, 'expires_at');
+		requireDigest(value.dependency_digest, 'dependency_digest');
+	} else if (kind === 'promotion_record') {
+		for (const field of [
+			'promotion_id',
+			'candidate_ref',
+			'promoted_asset_ref',
+			'authority_ref',
+			'decision_ref',
+			'promoted_at',
+			'revocation_ref',
+		] as const) {
+			requireNonEmptyString(value[field], field);
+		}
+		for (const field of ['evidence_refs', 'validation_results', 'scope'] as const) {
+			requireStringArray(value[field], field);
+		}
+		requireOptionalNullableString(value.expires_at, 'expires_at');
+		requireDigest(value.promoted_content_digest, 'promoted_content_digest');
+		requireDigest(value.dependency_digest, 'dependency_digest');
 	}
 	return value as unknown as AgentArtifact;
 }
