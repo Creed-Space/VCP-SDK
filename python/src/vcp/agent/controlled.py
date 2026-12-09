@@ -66,6 +66,7 @@ from .schema import agent_runtime_schema_digest
 
 _EFFECT_ORDER = {effect: index for index, effect in enumerate(EffectClass)}
 _KEY_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+_TERMINAL_RUN_STATUSES = frozenset({RunStatus.COMPLETED, RunStatus.CANCELLED, RunStatus.FAILED})
 
 
 def _json_compatible(value: Any) -> Any:
@@ -677,6 +678,9 @@ class LocalControlledRuntime(LocalReferenceRuntime):
         self._intent_situations[intent.ref] = self._current_situation.digest
         self._artifacts[step.ref] = step
         self._artifacts[intent.ref] = intent
+        if current_run.status == RunStatus.DRAFT:
+            # VEP-0006 STS-002: draft -> preflighted -> ready.
+            self._updated_run(current_run, RunStatus.PREFLIGHTED)
 
         if self._before_decision is not None:
             await self._before_decision(intent)
@@ -1204,6 +1208,20 @@ class LocalControlledRuntime(LocalReferenceRuntime):
                     retry=RetryDisposition.NEVER,
                 ),
             )
+        if current.status in _TERMINAL_RUN_STATUSES:
+            # VEP-0006 STS-002 gives completed, cancelled and failed no exits.
+            return self._result(
+                correlation=f"control.{operation.value}.terminal",
+                status=ResultStatus.BLOCKED,
+                value=current,
+                axes=(AssuranceAxis.AUTHORITY,),
+                failure=FailureFrame(
+                    code="control.run-terminal",
+                    category="control",
+                    summary="A completed, cancelled or failed run accepts no further control",
+                    retry=RetryDisposition.NEVER,
+                ),
+            )
         issued = _timestamp(self._clock())
         command_payload = {
             "kind": "control_command",
@@ -1280,7 +1298,10 @@ class LocalControlledRuntime(LocalReferenceRuntime):
             value = self._updated_run(current, RunStatus.READY)
         elif operation == ControlOperation.COMPENSATE:
             receipt_ref = self._receipt_for_run.get(current.ref)
-            if receipt_ref is None:
+            if (
+                receipt_ref is None
+                or self._receipts[receipt_ref].effect_status != EffectStatus.OBSERVED
+            ):
                 return self._result(
                     correlation=f"control.{command.command_id}.no-effect",
                     status=ResultStatus.BLOCKED,
@@ -1302,6 +1323,40 @@ class LocalControlledRuntime(LocalReferenceRuntime):
                 self._settings[key] = prior
             else:
                 self._settings.pop(key, None)
+            # VEP-0006 STS-003: record the compensation, so the observed effect is
+            # no longer the run's receipt and prove cannot report it as completed.
+            evidence = EvidenceClaim(
+                claim_id=self._id("claim"),
+                subject=intent.destination,
+                predicate="setting.compensated",
+                object=_snapshot_json(prior if existed else None),
+                basis="compensation restored the prior value",
+                source_ref="vcp:artifact:source:local-setting-store",
+                observed_at=_timestamp(self._clock()),
+                confidence=1.0,
+                authority_class="runtime",
+                scope=("local-reference",),
+                privacy_class="internal",
+            )
+            evidence_ref = f"vcp:artifact:claim:{evidence.claim_id}"
+            self._artifacts[evidence_ref] = evidence
+            compensated_payload = {
+                "kind": "execution_receipt",
+                "version": "0.1.0",
+                "receipt_id": self._id("receipt"),
+                "attempt_ref": attempt.ref,
+                "effect_status": EffectStatus.COMPENSATED.value,
+                "provider_ref": "local-setting-store",
+                "evidence_refs": [evidence_ref],
+                "observed_at": _timestamp(self._clock()),
+                "reconcile_ref": receipt.reconcile_ref,
+            }
+            compensated = ExecutionReceipt.model_validate(
+                {**compensated_payload, "digest": canonical_digest(compensated_payload)}
+            )
+            self._receipts[compensated.ref] = compensated
+            self._receipt_for_run[current.ref] = compensated.ref
+            self._artifacts[compensated.ref] = compensated
             value = self._updated_run(current, RunStatus.VERIFYING)
         else:
             value = current

@@ -31,7 +31,12 @@ class StateMachineConfig:
 
     signal_stability_seconds: float = 3.0
     active_dwell_seconds: float = 10.0
+    # VCP_STATE_MACHINE.md section 6.2 and the conformance configuration dwell_times.DEGRADED.
+    degraded_dwell_seconds: float = 10.0
     transition_timeout_seconds: float = 5.0
+    # T7 resolution timeout: VCP_STATE_MACHINE.md T4/section 3.4 (30 s RECOMMENDED);
+    # conformance/adaptation/state_machine.json configuration.conflict_timeout_seconds.
+    conflict_timeout_seconds: float = 30.0
     signal_loss_seconds: float = 30.0
     hysteresis_dimensions: int = 2
     hysteresis_magnitude: int = 2
@@ -40,7 +45,9 @@ class StateMachineConfig:
         for name in (
             "signal_stability_seconds",
             "active_dwell_seconds",
+            "degraded_dwell_seconds",
             "transition_timeout_seconds",
+            "conflict_timeout_seconds",
             "signal_loss_seconds",
         ):
             _nonnegative_number(getattr(self, name), f"config.{name}")
@@ -50,6 +57,8 @@ class StateMachineConfig:
             raise ValueError(
                 "config.transition_timeout_seconds must be greater than 0 and at most 30"
             )
+        if self.conflict_timeout_seconds <= 0:
+            raise ValueError("config.conflict_timeout_seconds must be greater than 0")
         if self.signal_loss_seconds <= 0:
             raise ValueError("config.signal_loss_seconds must be greater than 0")
         for name in ("hysteresis_dimensions", "hysteresis_magnitude"):
@@ -102,8 +111,16 @@ class VCPStateMachine:
         state = OperationalState(initial_state)
         pre = {} if preconditions is None else preconditions
         event_type = event.get("type")
-        if event_type not in {"context_signal", "clear_emergency", "tick", "signal_loss"}:
+        if event_type not in {
+            "context_signal",
+            "clear_emergency",
+            "tick",
+            "signal_loss",
+            "composition",
+        }:
             raise ValueError("event.type is missing or unsupported")
+        if event_type == "composition" and event.get("outcome") not in {"resolved", "conflict"}:
+            raise ValueError("event.outcome must be 'resolved' or 'conflict'")
         for field_name in (
             "is_emergency",
             "signals_still_degraded",
@@ -155,7 +172,49 @@ class VCPStateMachine:
                     "constitutions": "previous_constitutions",
                     "warning_logged": True,
                 }
-        if state is OperationalState.ACTIVE and event_type == "signal_loss":
+        if event_type == "composition":
+            # The spec's reference runtime gets this outcome from its constitution composer
+            # (VCP_STATE_MACHINE.md _attempt_composition); this stateless evaluator takes it
+            # as an event. Trigger names match the reference implementation.
+            if state is OperationalState.TRANSITIONING and event["outcome"] == "conflict":
+                # T4: the previous constitution set stays active while resolving.
+                return {
+                    "final_state": OperationalState.CONFLICT.value,
+                    "previous_constitutions_active": True,
+                    "conflict_recorded": True,
+                    "trigger": "composition_conflict",
+                }
+            if (
+                state in {OperationalState.TRANSITIONING, OperationalState.CONFLICT}
+                and event["outcome"] == "resolved"
+            ):
+                # T3 from TRANSITIONING, T6 from CONFLICT.
+                return {
+                    "final_state": OperationalState.ACTIVE.value,
+                    "constitutions": "resolved_constitutions",
+                    "trigger": "composition_resolved",
+                }
+        if state is OperationalState.CONFLICT and event_type == "tick":
+            if (
+                event.get("elapsed_since_transition_seconds", 0)
+                >= self.config.conflict_timeout_seconds
+            ):
+                # T7: keep the previous constitution set, log the unresolved conflict.
+                return {
+                    "final_state": OperationalState.ACTIVE.value,
+                    "constitutions": "previous_constitutions",
+                    "conflict_logged": True,
+                    "trigger": "conflict_resolution_timeout",
+                }
+        if (
+            state
+            in {
+                OperationalState.ACTIVE,
+                OperationalState.TRANSITIONING,
+                OperationalState.CONFLICT,
+            }
+            and event_type == "signal_loss"
+        ):  # T9; EMERGENCY is left out, see VCP_STATE_MACHINE.md section 3.6 hold invariant
             if event.get("silence_duration_seconds", 0) > self.config.signal_loss_seconds:
                 return {
                     "final_state": OperationalState.DEGRADED.value,
@@ -174,6 +233,13 @@ class VCPStateMachine:
                     "constitutions_selected": True,
                 }
             if state is OperationalState.DEGRADED:
+                dwell = pre.get("dwell_time_elapsed_seconds", self.config.degraded_dwell_seconds)
+                if dwell < self.config.degraded_dwell_seconds:
+                    return {
+                        "final_state": OperationalState.DEGRADED.value,
+                        "transition_occurred": False,
+                        "pending_context_queued": True,
+                    }
                 return {
                     "intermediate_state": OperationalState.TRANSITIONING.value,
                     "final_state": OperationalState.ACTIVE.value,

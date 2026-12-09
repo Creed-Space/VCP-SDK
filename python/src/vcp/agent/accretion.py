@@ -65,6 +65,7 @@ class LocalAccretiveRuntime(LocalControlledRuntime):
         self._promotions: dict[str, PromotionRecord] = {}
         self._candidate_for_promotion: dict[str, str] = {}
         self._consumed_candidates: set[str] = set()
+        self._reviewed_candidates: set[str] = set()
         self._influences: dict[str, InfluenceReceipt] = {}
         self._revocations: dict[str, RevocationRecord] = {}
         self._revoked_assets: set[str] = set()
@@ -330,7 +331,9 @@ class LocalAccretiveRuntime(LocalControlledRuntime):
                     retry=RetryDisposition.AFTER_REVIEW,
                 ),
             )
-        if stored.review_required or stored.candidate_kind not in _AUTO_PROMOTABLE_KINDS:
+        if (
+            stored.review_required or stored.candidate_kind not in _AUTO_PROMOTABLE_KINDS
+        ) and candidate.ref not in self._reviewed_candidates:
             return self._result(
                 correlation="promotion.review-required",
                 status=ResultStatus.AWAITING_REVIEW,
@@ -396,6 +399,71 @@ class LocalAccretiveRuntime(LocalControlledRuntime):
             axes=(AssuranceAxis.INTEGRITY, AssuranceAxis.SCOPE, AssuranceAxis.AUTHORITY),
             evidence_refs=promotion.evidence_refs,
         )
+
+    async def record_accretion_review(
+        self, candidate_ref: str, reviewer_ref: str, *, approve: bool
+    ) -> AccretionCandidate:
+        """Host-authority hook, deliberately absent from the agent facade.
+
+        Closes the holds that ``promote`` refuses to cross on its own: quarantine
+        (VEP-0006 ACC-004) and human or governance review (ACC-008). Approval
+        releases the exact candidate for one promotion; refusal rejects it for
+        good. Returns the updated candidate, which ``promote`` then requires.
+        """
+
+        stored = self._candidates.get(candidate_ref)
+        if stored is None:
+            raise ValueError("candidate is unknown")
+        held = (
+            stored.quarantine_status == "quarantined"
+            or stored.review_required
+            or stored.candidate_kind not in _AUTO_PROMOTABLE_KINDS
+        )
+        if (
+            not held
+            or candidate_ref in self._reviewed_candidates
+            or candidate_ref in self._consumed_candidates
+        ):
+            raise ValueError("candidate is not awaiting review")
+        expiry = (
+            datetime.fromisoformat(stored.expires_at.replace("Z", "+00:00"))
+            if stored.expires_at is not None
+            else None
+        )
+        if stored.dependency_digest != self._accretion_dependency_digest or (
+            expiry is not None and self._clock() >= expiry
+        ):
+            raise ValueError("review cannot revive an expired or stale candidate")
+        payload = stored.model_dump(mode="json", exclude={"digest"})
+        if approve:
+            if stored.quarantine_status == "quarantined":
+                payload["quarantine_status"] = "released"
+                payload["validation_status"] = AssuranceStatus.PASSED.value
+        else:
+            if stored.quarantine_status == "quarantined":
+                payload["quarantine_status"] = "rejected"
+            payload["validation_status"] = AssuranceStatus.FAILED.value
+        reviewed = AccretionCandidate.model_validate(
+            {**payload, "digest": canonical_digest(payload)}
+        )
+        self._candidates[candidate_ref] = reviewed.model_copy(deep=True)
+        self._artifacts[candidate_ref] = reviewed.model_copy(deep=True)
+        if approve:
+            self._reviewed_candidates.add(candidate_ref)
+        else:
+            self._consumed_candidates.add(candidate_ref)
+        self._emit_event(
+            event_type="accretion.reviewed" if approve else "accretion.rejected",
+            aggregate_ref=stored.source_run_ref,
+            payload_ref=candidate_ref,
+            summary=(
+                "Host review released the candidate for promotion"
+                if approve
+                else "Host review rejected the candidate"
+            ),
+            evidence_refs=(reviewer_ref,),
+        )
+        return reviewed
 
     async def retrieve_promoted(
         self,
