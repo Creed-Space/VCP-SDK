@@ -13,9 +13,9 @@ Protocol (VCP).
 
 | Candidate distribution | Version | Publication state | Scope |
 |:---|:---|:---|:---|
-| Python, `value-context-protocol` | 4.2.0 | Source-only | Full project-maintained implementation, complete local Agent Runtime reference, orchestration, hooks, privacy, messaging, and extensions |
-| Rust workspace, including `vcp-core` | 4.2.0 | Source-only | Core parsing, transport, orchestration, CLI, and WASM bindings |
-| npm, `@creedspace/vcp-sdk` | 4.2.0 | Source-only | Browser and WebMCP integration library |
+| Python, `value-context-protocol` | 4.2.0 | Published (PyPI) | Full project-maintained implementation, complete local Agent Runtime reference, orchestration, hooks, privacy, messaging, and extensions |
+| Rust workspace, including `vcp-core`, `vcp-cli`, `vcp-wasm` | 4.2.0 | Published (crates.io) | Core parsing, transport, orchestration, CLI, and WASM bindings |
+| npm, `@creedspace/vcp-sdk` | 4.2.0 | Published (npm) | Browser and WebMCP integration library |
 
 Package versions use SDK semantic versioning. The published protocol baseline is
 VCP v3.1. The repository also implements selected v3.2 candidate amendments and
