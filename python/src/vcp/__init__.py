@@ -27,6 +27,12 @@ from .canonicalize import (  # noqa: F401
     compute_content_hash,
     verify_content_hash,
 )
+from .decision_verifier import (  # noqa: F401
+    VCPDecisionReport,
+    VCPDecisionVerifier,
+    detect_provider as detect_decision_provider,
+    make_question_id as make_decision_question_id,
+)
 from .enforcement import (  # noqa: F401
     AdherenceLevelPlugin,
     BundleExpiryPlugin,
@@ -265,4 +271,9 @@ __all__ = [
     "RefusalBoundaryPlugin",
     "AdherenceLevelPlugin",
     "BundleExpiryPlugin",
+    # Gemini Decision 2 Semantic Verifier
+    "VCPDecisionVerifier",
+    "VCPDecisionReport",
+    "detect_decision_provider",
+    "make_decision_question_id",
 ]
