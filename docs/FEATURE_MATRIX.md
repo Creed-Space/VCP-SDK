@@ -25,7 +25,7 @@ This file is generated from `conformance/coverage-manifest.json`. Run
 | extensions/capability_negotiation | 2.0.0 | conformance-candidate | 16 | full | full | full |
 | extensions/competence | 1.0.0 | conformance-candidate | 5 | full | unsupported | not_applicable |
 | extensions/consensus_voting | 1.0.0 | conformance-candidate | 8 | full | full | not_applicable |
-| extensions/personal_state | 1.0.0 | conformance-candidate | 16 | full | full | full |
+| extensions/personal_state | 2.0.0 | conformance-candidate | 19 | full | full | full |
 | extensions/relational_context | 1.0.0 | conformance-candidate | 17 | full | full | full |
 | extensions/stateless_mcp | 0.1.0-draft | draft | 3 | unsupported | unsupported | unsupported |
 | extensions/torch_handoff | 1.0.0 | conformance-candidate | 7 | full | full | not_applicable |

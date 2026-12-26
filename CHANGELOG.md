@@ -37,6 +37,15 @@ version.
   `SignalSource.MEASURED` and `SignalSource.ELICITATION`.
 
 ### Changed
+- Personal signals no longer fall below their declared intensity before their
+  fresh window ends (VCP-X-Personal §3.2), in Python `compute_decayed_intensity`,
+  WebMCP `computeDecayedIntensity` and every curve of Rust
+  `compute_decayed_intensity`. On the default curve, a signal above its baseline
+  used to lose a point within its first second, while its lifecycle state still
+  read `active`. Values after the window are unchanged. The conformance cases
+  `lifecycle-active` and `lifecycle-active-custom-fresh-window` now expect the
+  declared intensity, so the `extensions/personal_state` fixture is version
+  2.0.0.
 - Python `PersonalSignal` now raises `ValueError` for a `source` outside the
   seven VCP-X-Personal §2.3 values; it previously accepted any string.
 - The CSM-1 token parser in Rust accepts adherence 0 (Minimal, advisory only) on
@@ -70,6 +79,10 @@ version.
   "CSM-1 code" and the multi-line form a "CSM-1 token" (7 lines, then an
   optional R-line and extension lines), and describe the token header version (currently `1.0`) as opaque.
   Error messages and doc comments use American spelling ("unrecognized").
+
+### Fixed
+- Rust `compute_lifecycle_state` no longer overflows (a panic in debug builds)
+  when the baseline is above the declared intensity.
 
 ## [4.2.0] - 2026-09-03
 

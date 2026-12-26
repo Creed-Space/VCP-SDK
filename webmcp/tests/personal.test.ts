@@ -95,6 +95,23 @@ describe('computeDecayedIntensity', () => {
 		const result = computeDecayedIntensity(5, declared.toISOString(), config, now);
 		expect(result).toBe(3);
 	});
+
+	it('holds the declared intensity through the fresh window', () => {
+		const declared = new Date('2026-01-01T00:00:00Z');
+		const at = (seconds: number, config: DecayConfig) =>
+			computeDecayedIntensity(4, declared, config, new Date(declared.getTime() + seconds * 1000));
+		const cognitive = DEFAULT_DECAY_CONFIGS.cognitive_state;
+
+		expect([at(1, cognitive), at(59.9, cognitive)]).toEqual([4, 4]);
+		// The window only stops a drop: a higher baseline still applies inside it.
+		expect(at(1, { ...cognitive, baseline: 5 })).toBe(5);
+		expect(at(60, cognitive)).toBe(3); // 1 + 3 * 0.5 ** (60 / 720) = 3.83
+		// The curve counts from the declaration: 1 + 3 * 0.5 ** (1200 / 720) = 1.94.
+		// Subtracting the window would give 2.
+		expect(at(1200, cognitive)).toBe(1);
+		// A config that names no window uses the 60-second default.
+		expect([at(59, BASE_CONFIG), at(60, BASE_CONFIG)]).toEqual([4, 3]);
+	});
 });
 
 // ---------------------------------------------------------------------------

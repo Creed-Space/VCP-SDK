@@ -278,6 +278,25 @@ class TestComputeDecayedIntensity:
         result = compute_decayed_intensity(1, declared_at, config, now)
         assert result == 1
 
+    def test_declared_intensity_holds_through_the_fresh_window(self) -> None:
+        declared_at = datetime(2025, 1, 1, tzinfo=timezone.utc)
+
+        def at(seconds: float, window: float = 60.0, baseline: int = 1) -> int:
+            config = DecayConfig(
+                half_life_seconds=720.0, baseline=baseline, fresh_window_seconds=window
+            )
+            now = declared_at + timedelta(seconds=seconds)
+            return compute_decayed_intensity(4, declared_at, config, now)
+
+        assert [at(1), at(59.9)] == [4, 4]
+        assert [at(299, window=300), at(300, window=300)] == [4, 3]
+        # The window only stops a drop: a higher baseline still applies inside it.
+        assert at(1, baseline=5) == 5
+        assert at(60) == 3  # 1 + 3 * 0.5 ** (60 / 720) = 3.83
+        # The curve counts from the declaration: 1 + 3 * 0.5 ** (1200 / 720) = 1.94.
+        # Subtracting the window would give 2.
+        assert at(1200) == 1
+
 
 class TestLifecycleState:
     """Tests for LifecycleState enum."""

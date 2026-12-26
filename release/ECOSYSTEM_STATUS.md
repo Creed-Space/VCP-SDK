@@ -18,7 +18,7 @@ evidence-boundary: Generated status, not publication receipt
 | Status | Published |
 | Source baseline | VCP 3.1 |
 | Candidate protocol | VCP 3.2, experimental |
-| Conformance cases | 352 |
+| Conformance cases | 355 |
 | Conformance fixtures | 30 |
 | Protocol layers | 6 |
 | Extension suites | 8 |

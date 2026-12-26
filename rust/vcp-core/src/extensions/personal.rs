@@ -59,7 +59,7 @@ pub enum SignalSource {
 pub enum LifecycleState {
     /// Just declared (t=0).
     Set,
-    /// Within fresh window, minimal decay.
+    /// Within fresh window, no decay.
     Active,
     /// Intensity actively declining.
     Decaying,
@@ -276,7 +276,11 @@ pub fn default_decay_config(dim: PersonalDimension) -> DecayConfig {
 
 // ── Decay computation ──────────────────────────────────────────────────────
 
-/// Compute decayed intensity using exponential decay.
+/// Compute decayed intensity for the configured curve.
+///
+/// Until the fresh window ends, the result never drops below the declared
+/// intensity (VCP-X-Personal §3.2). The curve counts t from `declared_at`. For the
+/// exponential curve:
 ///
 /// result = max(baseline, floor(baseline + (declared - baseline) * exp(-lambda * t)))
 ///
@@ -301,6 +305,16 @@ pub fn compute_decayed_intensity(
         return declared_intensity;
     }
 
+    let on_curve = curve_intensity(declared_intensity, elapsed, config);
+    if elapsed < config.fresh_window_seconds {
+        on_curve.max(declared_intensity)
+    } else {
+        on_curve
+    }
+}
+
+/// The configured curve's value `elapsed` seconds after the declaration.
+fn curve_intensity(declared_intensity: u8, elapsed: f64, config: &DecayConfig) -> u8 {
     match config.curve {
         DecayCurve::Exponential => {
             if !config.half_life_seconds.is_finite() || config.half_life_seconds <= 0.0 {
@@ -386,7 +400,7 @@ pub fn compute_lifecycle_state(
     }
 
     let stale_level = f64::from(config.baseline)
-        + f64::from(declared_intensity - config.baseline) * config.stale_threshold;
+        + (f64::from(declared_intensity) - f64::from(config.baseline)) * config.stale_threshold;
 
     if f64::from(effective) <= stale_level {
         LifecycleState::Stale
@@ -515,7 +529,8 @@ mod tests {
 
     #[test]
     fn test_linear_decay() {
-        let config = DecayConfig::linear(100.0);
+        // No fresh window, so 50 s in is already on the line.
+        let config = DecayConfig::linear(100.0).with_fresh_window_seconds(0.0);
         let base = SystemTime::now();
         // At 50% through: 5 - (5-1)*0.5 = 5 - 2 = 3
         let now = time_plus_secs(base, 50.0);
@@ -580,6 +595,51 @@ mod tests {
             compute_decayed_intensity(5, base, &config, time_plus_secs(base, 500.0)),
             1
         );
+    }
+
+    #[test]
+    fn every_curve_holds_the_declared_intensity_through_the_fresh_window() {
+        let base = SystemTime::now();
+        let at = |config: &DecayConfig, secs: f64| {
+            compute_decayed_intensity(4, base, config, time_plus_secs(base, secs))
+        };
+
+        let exponential = DecayConfig::exponential(720.0);
+        let linear = DecayConfig::linear(600.0);
+        let mut step = DecayConfig::linear(600.0);
+        step.curve = DecayCurve::Step;
+        step.step_thresholds = vec![StepThreshold {
+            after_seconds: 10.0,
+            intensity: 3,
+        }];
+
+        for config in [&exponential, &linear, &step] {
+            assert_eq!(at(config, 1.0), 4);
+            assert_eq!(at(config, 59.0), 4);
+            assert_eq!(at(config, 60.0), 3);
+        }
+        // The curve counts from the declaration: 1 + 3 * 0.5^(1200 / 720) = 1.94.
+        // Subtracting the window would give 2.
+        assert_eq!(at(&exponential, 1200.0), 1);
+
+        // The window only stops a drop: a higher step inside it still applies.
+        step.step_thresholds[0].intensity = 5;
+        assert_eq!(at(&step, 9.0), 4);
+        assert_eq!(at(&step, 10.0), 5);
+    }
+
+    #[test]
+    fn a_baseline_above_the_declared_intensity_does_not_overflow() {
+        let base = SystemTime::now();
+        let mut config = DecayConfig::linear(600.0);
+        config.baseline = 3;
+        config.curve = DecayCurve::Step;
+        config.step_thresholds = vec![StepThreshold {
+            after_seconds: 60.0,
+            intensity: 4,
+        }];
+        let state = compute_lifecycle_state(2, base, &config, time_plus_secs(base, 61.0));
+        assert_eq!(state, LifecycleState::Decaying);
     }
 
     #[test]

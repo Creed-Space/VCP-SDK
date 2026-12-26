@@ -19,7 +19,7 @@
     "webmcp/src/extensions/context.ts": "f5b7d582028fc90c8d2520802d7c1bee37c374872e8ee45bb5b17b41b203e3a5",
     "webmcp/src/extensions/index.ts": "7bd92d0e5a73c2b57f819aa7f47447786730b9fc7acaaddc072086d63c4d6da7",
     "webmcp/src/extensions/negotiation.ts": "e21a8f65289bfa295b26bb809cab16123319a382f28bb51ab944882ed2fe25c6",
-    "webmcp/src/extensions/personal.ts": "5be23f9a63ab543d3171272fbf0ef5df880d5291eb722508f37cfa6032d4915c",
+    "webmcp/src/extensions/personal.ts": "e8c137198418dc0b08aef0ef19fca12739cff96b8f50b9b4ff4a0cfcbd802f17",
     "webmcp/src/extensions/relational.ts": "5e0f1a3d510a8ee24f77eed556f37bb24f76e180da705b55683abdde23c9632a",
     "webmcp/src/extensions/torch.ts": "07fd89e838837e8993ae08fecb27501698410f10086ffbecb59aad4574d98e10",
     "webmcp/src/hooks.ts": "d4841d5f300d12b78290905aef2ea1013b34b1d80f5b8b7badc8d0874249f3e6",

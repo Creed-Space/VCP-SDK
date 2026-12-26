@@ -118,7 +118,7 @@ export interface DecayConfig {
   readonly resetOnEngagement: boolean;
   /** Fraction of the declared range above baseline below which the signal is STALE (default 0.3). */
   readonly staleThreshold?: number;
-  /** Seconds after declaration during which the signal stays ACTIVE (default 60). */
+  /** Seconds after declaration during which the signal stays ACTIVE at its declared intensity (default 60). */
   readonly freshWindowSeconds?: number;
 }
 
@@ -176,7 +176,10 @@ export const DEFAULT_DECAY_CONFIGS: Readonly<Record<string, DecayConfig>> = {
 /**
  * Compute decayed intensity based on exponential decay.
  *
+ * With t counted from declaredAt:
  * result = max(baseline, floor(baseline + (declared - baseline) * exp(-lambda * t)))
+ * Until the fresh window ends, the result never drops below the declared
+ * intensity (VCP-X-Personal §3.2).
  *
  * Matches the Python SDK's `compute_decayed_intensity` function.
  */
@@ -213,7 +216,10 @@ export function computeDecayedIntensity(
     config.baseline +
     (declaredIntensity - config.baseline) * Math.exp(-lambda * elapsedSeconds);
 
-  return Math.max(config.baseline, Math.floor(decayedFloat));
+  const decayed = Math.max(config.baseline, Math.floor(decayedFloat));
+
+  const freshWindowSeconds = config.freshWindowSeconds ?? DEFAULT_FRESH_WINDOW_SECONDS;
+  return elapsedSeconds < freshWindowSeconds ? Math.max(declaredIntensity, decayed) : decayed;
 }
 
 /**

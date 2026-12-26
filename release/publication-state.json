@@ -11,7 +11,7 @@
   },
   "conformance": {
     "fixture_count": 30,
-    "case_count": 352,
+    "case_count": 355,
     "protocol_layer_count": 6,
     "extension_suite_count": 8,
     "full_project_controlled_implementations": 2,

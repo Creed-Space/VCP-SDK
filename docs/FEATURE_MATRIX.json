@@ -310,38 +310,38 @@
       "version": "1.0.0"
     },
     {
-      "case_count": 16,
+      "case_count": 19,
       "fixture": "conformance/extensions/personal_state.json",
       "implementations": {
         "python": {
-          "applicable_cases": 16,
+          "applicable_cases": 19,
           "case_statuses": {
-            "checked": 16
+            "checked": 19
           },
-          "checked_cases": 16,
+          "checked_cases": 19,
           "status": "full"
         },
         "rust": {
-          "applicable_cases": 16,
+          "applicable_cases": 19,
           "case_statuses": {
-            "checked": 16
+            "checked": 19
           },
-          "checked_cases": 16,
+          "checked_cases": 19,
           "status": "full"
         },
         "webmcp": {
-          "applicable_cases": 16,
+          "applicable_cases": 19,
           "case_statuses": {
-            "checked": 16
+            "checked": 19
           },
-          "checked_cases": 16,
+          "checked_cases": 19,
           "status": "full"
         }
       },
       "maturity": "conformance-candidate",
       "runner": "conformance/runners/personal_parity.py",
       "suite": "extensions/personal_state",
-      "version": "1.0.0"
+      "version": "2.0.0"
     },
     {
       "case_count": 17,
@@ -1040,6 +1040,6 @@
   "schema": "vcp-feature-matrix/1",
   "source": {
     "path": "conformance/coverage-manifest.json",
-    "sha256": "4c8d9ec7b067b22973dc793dd0a63a12503d1ce1b47a207dd76c6c2dd798b273"
+    "sha256": "ca02de7382f38a0e9dc724fb03e1e9c416e7ab9629a9e092f6fa0855b6a5e9d7"
   }
 }

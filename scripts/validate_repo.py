@@ -95,7 +95,7 @@ FORBIDDEN_PERSONAL_FIELDS = {"cognitive", "emotional", "energy", "urgency", "bod
 MAX_JSON_BYTES = 16 * 1024 * 1024
 EXPECTED_CONFORMANCE_FILES = 30
 EXPECTED_VECTOR_CASES = 226
-EXPECTED_TEST_CASES = 126
+EXPECTED_TEST_CASES = 129
 
 
 class DuplicateJsonKeyError(ValueError):
