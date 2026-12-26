@@ -1,6 +1,6 @@
 {
   "suite": "extensions/personal_state",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "schema_version": "1.0.0",
   "vcp_version": "3.1.0",
   "description": "Conformance test vectors for personal state decay and lifecycle management",
@@ -202,8 +202,8 @@
       },
       "expected": {
         "lifecycle_state": "active",
-        "effective_intensity": 4,
-        "notes": "elapsed < fresh_window_seconds (60s)"
+        "effective_intensity": 5,
+        "notes": "elapsed < fresh_window_seconds (60s), so the declared intensity holds"
       }
     },
     {
@@ -222,8 +222,66 @@
       },
       "expected": {
         "lifecycle_state": "active",
+        "effective_intensity": 5,
+        "notes": "elapsed 120s < fresh_window_seconds (300s) so ACTIVE at the declared intensity; under the 60s default it would be DECAYING (effective=4 > stale_level 1.8)"
+      }
+    },
+    {
+      "id": "lifecycle-fresh-window-ends",
+      "description": "The fresh window ends when elapsed equals fresh_window_seconds, and the curve applies from then on",
+      "input": {
+        "declared_intensity": 5,
+        "elapsed_seconds": 60,
+        "config": {
+          "half_life_seconds": 1800,
+          "baseline": 1,
+          "fresh_window_seconds": 60,
+          "stale_threshold": 0.3
+        }
+      },
+      "expected": {
+        "lifecycle_state": "decaying",
         "effective_intensity": 4,
-        "notes": "elapsed 120s < fresh_window_seconds (300s) so ACTIVE; under the 60s default it would be DECAYING (effective=4 > stale_level 1.8)"
+        "notes": "1 + (5-1)*0.5^(60/1800) = 4.91; effective=4 > stale_level 2.2 so DECAYING"
+      }
+    },
+    {
+      "id": "lifecycle-fresh-window-keeps-a-higher-baseline",
+      "description": "The fresh window only stops a signal from dropping: a baseline above the declared intensity still applies inside it",
+      "input": {
+        "declared_intensity": 2,
+        "elapsed_seconds": 30,
+        "config": {
+          "half_life_seconds": 1800,
+          "baseline": 3,
+          "fresh_window_seconds": 60,
+          "stale_threshold": 0.3
+        }
+      },
+      "expected": {
+        "lifecycle_state": "active",
+        "effective_intensity": 3,
+        "notes": "elapsed < fresh_window_seconds (60s) so ACTIVE; effective is the higher of the declared 2 and the baseline 3"
+      }
+    },
+    {
+      "id": "lifecycle-curve-counts-from-declaration",
+      "description": "Elapsed time counts from the declaration, and the fresh window is not subtracted from it (the VCP-X-Personal \u00a75.5 signal after 20 minutes)",
+      "input": {
+        "dimension": "cognitive_state",
+        "declared_intensity": 4,
+        "elapsed_seconds": 1200,
+        "config": {
+          "half_life_seconds": 720,
+          "baseline": 1,
+          "fresh_window_seconds": 60,
+          "stale_threshold": 0.3
+        }
+      },
+      "expected": {
+        "lifecycle_state": "expired",
+        "effective_intensity": 1,
+        "notes": "1 + (4-1)*0.5^(1200/720) = 1.94; subtracting the 60s window would give 2.001, which is 2 and DECAYING"
       }
     },
     {

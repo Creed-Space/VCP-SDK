@@ -272,7 +272,9 @@ def compute_decayed_intensity(
 ) -> int:
     """Compute decayed intensity value based on time elapsed.
 
-    Uses exponential decay mapped to integer 1-5 range:
+    Uses exponential decay mapped to integer 1-5 range, with t counted from
+    declared_at. Until the fresh window ends, the result never drops below the
+    declared intensity (VCP-X-Personal §3.2):
     result = max(baseline, floor(baseline + (declared - baseline) * exp(-lambda * t)))
 
     When intensity decays to baseline (1), the signal effectively clears.
@@ -307,7 +309,11 @@ def compute_decayed_intensity(
         -lambda_ * elapsed
     )
 
-    return max(config.baseline, math.floor(decayed_float))
+    decayed = max(config.baseline, math.floor(decayed_float))
+
+    if elapsed < config.fresh_window_seconds:
+        return max(declared_intensity, decayed)
+    return decayed
 
 
 def compute_lifecycle_state(

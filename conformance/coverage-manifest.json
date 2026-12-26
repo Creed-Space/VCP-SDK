@@ -1518,7 +1518,7 @@
       "version": "1.0.0"
     },
     {
-      "case_count": 16,
+      "case_count": 19,
       "cases": [
         {
           "applicability": "protocol_behavior",
@@ -1750,6 +1750,63 @@
         },
         {
           "applicability": "protocol_behavior",
+          "description": "The fresh window ends when elapsed equals fresh_window_seconds, and the curve applies from then on",
+          "id": "lifecycle-fresh-window-ends",
+          "implementations": {
+            "python": {
+              "reason": "Executed by the declared checked runner",
+              "status": "checked"
+            },
+            "rust": {
+              "reason": "Executed by the declared checked runner",
+              "status": "checked"
+            },
+            "webmcp": {
+              "reason": "Executed by the declared checked runner",
+              "status": "checked"
+            }
+          }
+        },
+        {
+          "applicability": "protocol_behavior",
+          "description": "The fresh window only stops a signal from dropping: a baseline above the declared intensity still applies inside it",
+          "id": "lifecycle-fresh-window-keeps-a-higher-baseline",
+          "implementations": {
+            "python": {
+              "reason": "Executed by the declared checked runner",
+              "status": "checked"
+            },
+            "rust": {
+              "reason": "Executed by the declared checked runner",
+              "status": "checked"
+            },
+            "webmcp": {
+              "reason": "Executed by the declared checked runner",
+              "status": "checked"
+            }
+          }
+        },
+        {
+          "applicability": "protocol_behavior",
+          "description": "Elapsed time counts from the declaration, and the fresh window is not subtracted from it (the VCP-X-Personal §5.5 signal after 20 minutes)",
+          "id": "lifecycle-curve-counts-from-declaration",
+          "implementations": {
+            "python": {
+              "reason": "Executed by the declared checked runner",
+              "status": "checked"
+            },
+            "rust": {
+              "reason": "Executed by the declared checked runner",
+              "status": "checked"
+            },
+            "webmcp": {
+              "reason": "Executed by the declared checked runner",
+              "status": "checked"
+            }
+          }
+        },
+        {
+          "applicability": "protocol_behavior",
           "description": "Signal past fresh window but above stale threshold is DECAYING",
           "id": "lifecycle-decaying",
           "implementations": {
@@ -1826,12 +1883,12 @@
         }
       ],
       "fixture": "conformance/extensions/personal_state.json",
-      "fixture_sha256": "c3fa11e3791201de43455b932fffaa230ae6126f7ea26549339fc4f18a177eb1",
+      "fixture_sha256": "c08e813e47c43edbbd236aba0e504c1d531827c7bda1e279daa8deac95744a9f",
       "maturity": "conformance-candidate",
       "normative_source": "VCP-Spec/specs/extensions/VCP-X-Personal/spec.md",
       "runner": "conformance/runners/personal_parity.py",
       "suite": "extensions/personal_state",
-      "version": "1.0.0"
+      "version": "2.0.0"
     },
     {
       "case_count": 17,
@@ -7056,22 +7113,22 @@
     "fixture_count": 30,
     "implementation_status": {
       "python": {
-        "checked": 338,
+        "checked": 341,
         "not_applicable": 8,
         "unsupported": 6
       },
       "rust": {
-        "checked": 278,
+        "checked": 281,
         "not_applicable": 8,
         "unsupported": 66
       },
       "webmcp": {
-        "checked": 74,
+        "checked": 77,
         "not_applicable": 272,
         "unsupported": 6
       }
     },
-    "vector_count": 352,
+    "vector_count": 355,
     "webmcp_surface_checks": 2
   },
   "webmcp_surface": {
