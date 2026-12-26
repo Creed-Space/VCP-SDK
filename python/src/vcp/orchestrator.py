@@ -187,6 +187,7 @@ INJECTION_PATTERNS = [
     r"```system",
     r"---(?:BEGIN|END)-CONSTITUTION---",
     r"^\[VCP:[0-9.]+\]",
+    r"</?\s*vcp-constitution\b",
 ]
 
 FORBIDDEN_CHARS = {
@@ -482,6 +483,12 @@ class Orchestrator:
 
         # 11. Content safety scan (additional check even with attestation)
         safety_issues = self._scan_for_injection(bundle.content)
+        if isinstance(manifest.metadata, dict):
+            raw_title = manifest.metadata.get("title")
+            if isinstance(raw_title, str):
+                if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_title):
+                    safety_issues.append("Control character in metadata.title")
+                safety_issues.extend(self._scan_for_injection(raw_title))
         if safety_issues:
             logger.warning(
                 "Bundle jti=%s failed content injection scan: %s",

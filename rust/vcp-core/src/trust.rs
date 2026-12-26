@@ -285,6 +285,14 @@ impl TrustConfig {
                     return false;
                 }
             }
+            if anchors.iter().any(|other| {
+                other.id == issuer_id
+                    && other.anchor_type == AnchorType::Issuer
+                    && other.key_id == a.key_id
+                    && other.state == AnchorState::Compromised
+            }) {
+                return false;
+            }
             a.is_valid(Some(now))
         })
     }
@@ -305,6 +313,14 @@ impl TrustConfig {
                 if a.key_id != kid {
                     return false;
                 }
+            }
+            if anchors.iter().any(|other| {
+                other.id == auditor_id
+                    && other.anchor_type == AnchorType::Auditor
+                    && other.key_id == a.key_id
+                    && other.state == AnchorState::Compromised
+            }) {
+                return false;
             }
             a.is_valid(Some(now))
         })
@@ -367,6 +383,7 @@ impl TrustConfig {
                     ))
                 })?;
 
+            let mut seen_key_ids = std::collections::HashSet::new();
             for key_data in keys {
                 // Inject the entity type into the key data for parsing.
                 let mut key_obj = key_data.clone();
@@ -375,6 +392,12 @@ impl TrustConfig {
                 }
 
                 let anchor = TrustAnchor::from_dict(entity_id, &key_obj)?;
+                if !seen_key_ids.insert(anchor.key_id.clone()) {
+                    return Err(VcpError::ParseError(format!(
+                        "duplicate trust anchor key_id '{}' for '{entity_id}'",
+                        anchor.key_id
+                    )));
+                }
 
                 if entity_type == "auditor" {
                     config.add_auditor(entity_id, anchor);

@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import http.client
 import ipaddress
-import json
 import logging
 import re
 import socket
@@ -22,7 +21,7 @@ from enum import Enum
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
-from .canonicalize import parse_rfc3339_utc
+from .canonicalize import parse_json_strict, parse_rfc3339_utc
 
 logger = logging.getLogger(__name__)
 
@@ -260,7 +259,8 @@ def _fetch_json(
         raise RevocationError("DNS resolution returned an unsafe address")
 
     target = urlunparse(("", "", parsed.path or "/", parsed.params, parsed.query, ""))
-    host_header = hostname if port == 443 else f"{hostname}:{port}"
+    formatted_host = f"[{hostname}]" if ":" in hostname else hostname
+    host_header = formatted_host if port == 443 else f"{formatted_host}:{port}"
     last_error: Exception | None = None
     for address in sorted(addresses):
         connection = _PinnedHTTPSConnection(hostname, port, address, timeout)
@@ -312,14 +312,15 @@ def _fetch_json(
             data = response.read(max_bytes + 1)
             if len(data) > max_bytes:
                 raise RevocationError(f"Response body exceeds limit of {max_bytes} bytes")
-            parsed_data = json.loads(data.decode("utf-8"))
+            try:
+                parsed_data = parse_json_strict(data.decode("utf-8"))
+            except (UnicodeDecodeError, ValueError) as exc:
+                raise RevocationError(f"Invalid JSON response: {exc}") from exc
             if not isinstance(parsed_data, dict):
                 raise RevocationError("Revocation response must be a JSON object")
             return parsed_data
         except (OSError, TimeoutError, ssl.SSLError, http.client.HTTPException) as exc:
             last_error = exc
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise RevocationError(f"Invalid JSON response: {exc}") from exc
         finally:
             connection.close()
     raise RevocationError(f"HTTPS request failed: {last_error}") from last_error

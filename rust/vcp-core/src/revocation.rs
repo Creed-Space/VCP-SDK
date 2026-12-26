@@ -1019,10 +1019,18 @@ impl RevocationChecker {
         jti: &str,
         expected_issuer: Option<&str>,
     ) -> VcpResult<(RevocationStatus, Duration)> {
-        // Check CRL cache.
-        if let Some((crl, cached_at)) = self.crl_cache.get(uri) {
-            if cached_at.elapsed() < self.cache_ttl {
-                return crl_lookup_status(crl, jti, expected_issuer);
+        // Check CRL cache; evict and refetch if the cached CRL's next_update has passed.
+        if let Some(cached_outcome) = self.crl_cache.get(uri).and_then(|(crl, cached_at)| {
+            (cached_at.elapsed() < self.cache_ttl)
+                .then(|| crl_lookup_status(crl, jti, expected_issuer))
+        }) {
+            match cached_outcome {
+                Ok(result) => return Ok(result),
+                Err(VcpError::RevocationError(ref msg)) if msg == "CRL is expired" => {
+                    self.crl_cache.remove(uri);
+                    self.crl_order.retain(|candidate| candidate != uri);
+                }
+                Err(err) => return Err(err),
             }
         }
 

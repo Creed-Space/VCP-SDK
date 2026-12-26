@@ -408,6 +408,28 @@ class PDPEnforcer:
 
         duration_ms = int((time.monotonic() - start) * 1000)
 
+        if self._audit_logger is not None:
+            try:
+                self._audit_logger.log_enforcement(
+                    final_decision=final.name,
+                    plugin_decisions=[f"{d.plugin_id}:{d.decision.value}" for d in decisions],
+                    duration_ms=duration_ms,
+                    bundle=bundle,
+                    session_id=session_id,
+                )
+            except Exception:
+                logger.exception("AuditLogger raised an exception during PDP enforcement")
+                if self._fail_closed:
+                    final = DecisionType.BLOCK
+                    decisions.append(
+                        PDPDecision(
+                            decision=DecisionType.BLOCK,
+                            reason="Audit logger failed — fail-closed",
+                            plugin_id="audit_logger",
+                            confidence=1.0,
+                        )
+                    )
+
         return EnforcementResult(
             final_decision=final,
             decisions=decisions,
