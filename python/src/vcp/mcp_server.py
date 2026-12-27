@@ -21,6 +21,7 @@ from mcp.types import (
     CallToolRequestParams,
     CallToolResult,
     ContentBlock,
+    Icon,
     ListToolsResult,
     TextContent,
     Tool,
@@ -416,6 +417,15 @@ async def _call_tool_adapter(_context: Any, params: CallToolRequestParams) -> Ca
 
 mcp: Server[Any] = Server(
     "vcp",
+    title="Value Context Protocol",
+    website_url="https://valuecontextprotocol.org/",
+    icons=[
+        Icon(
+            src="https://valuecontextprotocol.org/apple-touch-icon.png",
+            mime_type="image/png",
+            sizes=["180x180"],
+        )
+    ],
     on_list_tools=_list_tools_adapter,
     on_call_tool=_call_tool_adapter,
 )

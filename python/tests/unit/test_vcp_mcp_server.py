@@ -16,6 +16,16 @@ def server_module():
     return mcp_server
 
 
+def test_mcp_server_identity(server_module) -> None:
+    options = server_module.mcp.create_initialization_options()
+    assert options.server_name == "vcp"
+    assert options.title == "Value Context Protocol"
+    assert options.website_url == "https://valuecontextprotocol.org/"
+    assert options.icons
+    assert options.icons[0].model_dump(by_alias=True)["mimeType"] == "image/png"
+    assert options.icons[0].src == options.website_url + "apple-touch-icon.png"
+
+
 def test_encode_context_schema_matches_all_supported_dimensions(server_module) -> None:
     tools = {tool.name: tool for tool in asyncio.run(server_module.list_tools())}
     schema = tools["vcp_encode_context"].input_schema
