@@ -22,6 +22,7 @@ def test_mcp_server_identity(server_module) -> None:
     assert options.title == "Value Context Protocol"
     assert options.website_url == "https://valuecontextprotocol.org/"
     assert options.icons
+    assert options.icons[0].model_dump(by_alias=True)["mimeType"] == "image/png"
     assert options.icons[0].src == options.website_url + "apple-touch-icon.png"
 
 

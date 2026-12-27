@@ -422,7 +422,7 @@ mcp: Server[Any] = Server(
     icons=[
         Icon(
             src="https://valuecontextprotocol.org/apple-touch-icon.png",
-            mimeType="image/png",
+            mime_type="image/png",
             sizes=["180x180"],
         )
     ],
